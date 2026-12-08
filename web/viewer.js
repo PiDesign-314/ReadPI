@@ -442,7 +442,7 @@
       /* Page offsets can only be read once the stack is actually laid out. */
       measureLayout();
       buildThumbs();
-      const resume = storedPosition();
+      const resume = requestedPage ? 0 : await resumePage();
       const startPage = requestedPage
         ? Math.min(requestedPage, state.pages)
         : resume && resume <= state.pages
@@ -1423,7 +1423,58 @@
     } catch {
       /* private mode / quota — reading position is only a convenience */
     }
+    saveReadingPosition(false);
     reportReadingPosition(false);
+  }
+
+  /* The position also goes to the server so the same paper opens on the right
+     page on another machine.  Throttled like the Zotero mirror: a convenience
+     must never slow scrolling down. */
+  let progressSavedAt = 0;
+  let progressSavedPage = 0;
+
+  function saveReadingPosition(flush) {
+    if (!docPath || !state.pages) return;
+    const now = Date.now();
+    if (!flush && progressSavedPage === state.page) return;
+    if (!flush && now - progressSavedAt < 3000) return;
+    progressSavedAt = now;
+    progressSavedPage = state.page;
+    const body = JSON.stringify({ path: docPath, page: state.page, pages: state.pages });
+    try {
+      if (flush && navigator.sendBeacon) {
+        navigator.sendBeacon("/api/progress", new Blob([body], { type: "application/json" }));
+        return;
+      }
+      fetch("/api/progress", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+        keepalive: true,
+      }).catch(() => {});
+    } catch {
+      /* the next page change retries */
+    }
+  }
+
+  /* Server wins when it knows a later page; the local value covers the case
+     where the last save never made it out. */
+  async function resumePage() {
+    const local = storedPosition();
+    try {
+      const response = await fetch(
+        `/api/progress?${new URLSearchParams({ path: docPath }).toString()}`,
+        { cache: "no-store" }
+      );
+      if (response.ok) {
+        const data = await response.json();
+        const page = Number(data.page || 0);
+        if (Number.isFinite(page) && page > 1) return Math.max(page, local);
+      }
+    } catch {
+      /* offline or older server: fall back to what this browser remembers */
+    }
+    return local;
   }
 
   /* Zotero resumes from the server side, so the position is mirrored to
@@ -6116,7 +6167,10 @@
   };
 
   /* Closing the tab must flush the last page even inside the 3 s throttle. */
-  window.addEventListener("pagehide", () => reportReadingPosition(true));
+  window.addEventListener("pagehide", () => {
+    reportReadingPosition(true);
+    saveReadingPosition(true);
+  });
 
   bindEvents();
   setupReaderTools();

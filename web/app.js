@@ -802,7 +802,9 @@
     el.rememberKey.checked = !!providerState.remember;
     el.baseUrl.value = providerState.base_url || preset.base_url || "";
     el.model.value = providerState.model || (preset.models && preset.models[0]) || "";
-    el.apiKey.value = providerState.api_key || "";
+    // The server never sends the key back any more. An empty field means
+    // "keep whatever is already stored", so the panel can be reopened safely.
+    el.apiKey.value = "";
     syncProviderFields(providerId);
 
     const ids = settings.glossary_ids || [];
@@ -817,8 +819,10 @@
     providers[providerId] = {
       base_url: el.baseUrl.value.trim(),
       model: el.model.value.trim(),
-      api_key: el.apiKey.value,
       remember: el.rememberKey.checked,
+      // Omitted when untouched: the server keeps the stored key instead of
+      // wiping it, which used to happen whenever the panel was saved again.
+      ...((el.apiKey.value || "").trim() ? { api_key: el.apiKey.value.trim() } : {}),
     };
     const glossaryId = el.glossary.value;
     return {
@@ -881,8 +885,16 @@
       };
     }
     const key = (el.apiKey.value || "").trim();
-    if (!key) {
+    const storedKey = Boolean(((state.providers || {})[el.provider.value] || {}).api_key_set);
+    if (!key && !storedKey) {
       return { label: "未填写", state: "empty", title: "还没有填写 API Key，点击填写" };
+    }
+    if (!key && storedKey) {
+      return {
+        label: "已保存",
+        state: "saved",
+        title: "Key 已保存在这台机器上，页面不再回显",
+      };
     }
     if (!el.rememberKey.checked) {
       return {
@@ -925,7 +937,14 @@
     });
     if (free) closeAllCombos(null);
     el.baseUrl.placeholder = free ? "内置免费接口，无需填写" : "https://…/v1";
-    el.apiKey.placeholder = free ? "无需 API Key" : "sk-…";
+    const storedProvider = (state.providers || {})[providerId] || {};
+    if (free) {
+      el.apiKey.placeholder = "无需 API Key";
+    } else if (storedProvider.api_key_set) {
+      el.apiKey.placeholder = `已保存 ${storedProvider.api_key_hint || ""}（留空则不修改）`;
+    } else {
+      el.apiKey.placeholder = "sk-…";
+    }
     if (el.thinkingMode) {
       const preset = state.providerModels[providerId] || {};
       const supported = Boolean(preset.thinking);
@@ -1006,7 +1025,7 @@
     const preset = state.providerModels[providerId] || { models: [], base_url: "" };
     el.baseUrl.value = (saved && saved.base_url) || preset.base_url || "";
     el.model.value = (saved && saved.model) || (preset.models[0] || "");
-    el.apiKey.value = (saved && saved.api_key) || "";
+    el.apiKey.value = "";
     el.rememberKey.checked = Boolean(saved && saved.remember);
     syncProviderFields(providerId);
     updateSettingsSummary();
@@ -1256,6 +1275,7 @@
       const result = await api("/api/test-connection", {
         method: "POST",
         body: {
+          provider: el.provider.value,
           base_url: el.baseUrl.value.trim(),
           api_key: el.apiKey.value,
           model: el.model.value.trim(),
@@ -1519,7 +1539,12 @@
       el.advanced.hidden = false;
       return;
     }
-    if (!el.apiKey.value.trim() && !["google_free", "ollama"].includes(el.provider.value)) {
+    const storedKey = Boolean(((state.providers || {})[el.provider.value] || {}).api_key_set);
+    if (
+      !el.apiKey.value.trim() &&
+      !storedKey &&
+      !["google_free", "ollama"].includes(el.provider.value)
+    ) {
       toast("请填写 API Key", "bad");
       el.advanced.hidden = false;
       el.apiKey.focus();

@@ -94,6 +94,7 @@ var BabelDOCBridge = (function () {
 	const PREF_LAUNCH_INFO_PATH = "launchInfoPath";
 	const PREF_APP_PATH = "appPath";
 	const PREF_PORT = "port";
+	const PREF_HOST = "host";
 	const PREF_AUTO_LAUNCH = "autoLaunch";
 	const PREF_PASS_PAGE = "passPage";
 
@@ -374,7 +375,24 @@ var BabelDOCBridge = (function () {
 	 * 0 ("auto") the launch-info port is tried first and then the whole
 	 * 8765..8804 window, so an app that had to move ports is still found.
 	 */
+	/**
+	 * A configured remote server (e.g. the phone running ReadPI), or "".
+	 *
+	 * Accepts "host:port" or a full http(s) URL, with or without a trailing
+	 * slash.  When set, the plugin stops looking at 127.0.0.1 entirely: a
+	 * remote ReadPI is never started by this machine, so launching would only
+	 * produce a misleading "无法启动" error.
+	 */
+	function remoteHost() {
+		let raw = prefString(PREF_HOST, "").trim();
+		if (!raw) return "";
+		if (!/^https?:\/\//i.test(raw)) raw = "http://" + raw;
+		return raw.replace(/\/+$/, "");
+	}
+
 	function serverURLs(info) {
+		const remote = remoteHost();
+		if (remote) return [remote];
 		const override = prefInt(PREF_PORT, 0);
 		const ports = [];
 		const add = function (value) {
@@ -780,6 +798,17 @@ var BabelDOCBridge = (function () {
 		}
 		const discovered = await discoverServer(info, HEALTH_TIMEOUT_MS);
 		if (discovered.server) return { ok: true, server: discovered.server, info: info, launch: null };
+
+		// 配了远程服务器就到此为止：本机启动 ReadPI 对远程毫无帮助，
+		// 继续走启动流程只会给出误导性的错误。
+		if (remoteHost()) {
+			return appNotRunningFailure(
+				"app_not_running",
+				"连接不到远程 ReadPI（" + remoteHost() + "）。",
+				"请确认手机在线、Tailscale 已连接，然后点「重试」。",
+				null
+			);
+		}
 
 		const autoLaunch = opts.allowLaunch === false ? false : prefBool(PREF_AUTO_LAUNCH, true);
 

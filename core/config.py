@@ -8,6 +8,7 @@ back to base64 with an explicit ``plain:`` marker.
 from __future__ import annotations
 
 import base64
+import contextvars
 import ctypes
 import json
 import os
@@ -16,11 +17,111 @@ from ctypes import wintypes
 from pathlib import Path
 
 APP_NAME = "BabelDOC-Studio"
-APP_DIR = Path(os.environ.get("APPDATA") or Path.home()) / APP_NAME
-SETTINGS_FILE = APP_DIR / "settings.json"
-GLOSSARY_DIR = APP_DIR / "glossaries"
-UPLOAD_DIR = APP_DIR / "uploads"
+BASE_APP_DIR = Path(os.environ.get("APPDATA") or Path.home()) / APP_NAME
 DEFAULT_OUTPUT = Path.home() / "Documents" / "BabelDOC-Studio"
+
+#: The owner keeps the original single-user folder; everyone else gets a
+#: subfolder under ``users/``.
+OWNER_UID = "owner"
+
+#: Whoever is asking, as resolved from the browser cookie.  ``None`` keeps the
+#: historical single-user behaviour (the desktop app never sets it).
+_uid: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "babeldoc_uid", default=None
+)
+
+
+def set_uid(uid: str | None):
+    """Bind the current request to ``uid``; returns the reset token."""
+    return _uid.set(uid or None)
+
+
+def reset_uid(token) -> None:
+    try:
+        _uid.reset(token)
+    except (ValueError, LookupError):
+        pass
+
+
+def current_uid() -> str | None:
+    return _uid.get()
+
+
+def user_root() -> Path:
+    """Directory holding this identity's data, or the legacy base folder."""
+    uid = _uid.get()
+    if not uid or uid == OWNER_UID:
+        return BASE_APP_DIR
+    return BASE_APP_DIR / "users" / uid
+
+
+class _RequestPath:
+    """A path-like value that resolves on every use.
+
+    ``config.APP_DIR`` used to be a plain ``Path`` frozen at import time.  The
+    web build serves several people from one process, so the same name has to
+    point at a different folder depending on who is asking.  Staying
+    path-like means every existing ``config.APP_DIR / "x"`` keeps working and
+    becomes per-user without touching the call sites.
+    """
+
+    __slots__ = ("_suffix",)
+
+    def __init__(self, *suffix: str) -> None:
+        self._suffix = suffix
+
+    def _root(self) -> Path:
+        current = globals().get("APP_DIR")
+        if isinstance(current, _RequestPath):
+            return user_root()
+        return Path(current)
+
+    def _path(self) -> Path:
+        root = self._root()
+        return root.joinpath(*self._suffix) if self._suffix else root
+
+    # -- path protocol ---------------------------------------------------- #
+    def __truediv__(self, other) -> "_RequestPath":
+        return _RequestPath(*self._suffix, str(other))
+
+    def __rtruediv__(self, other):
+        return Path(other) / self._path()
+
+    def __fspath__(self) -> str:
+        return str(self._path())
+
+    def __str__(self) -> str:
+        return str(self._path())
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"_RequestPath({self._path()!s})"
+
+    def __eq__(self, other) -> bool:
+        return self._path() == other
+
+    def __hash__(self) -> int:
+        return hash(self._path())
+
+    def __getattr__(self, name):
+        return getattr(self._path(), name)
+
+
+APP_DIR = _RequestPath()
+SETTINGS_FILE = _RequestPath("settings.json")
+GLOSSARY_DIR = _RequestPath("glossaries")
+UPLOAD_DIR = _RequestPath("uploads")
+
+
+def default_output_dir() -> Path:
+    """Where translations land when the caller did not pick a folder.
+
+    Each identity gets its own subfolder: a shared one would let everyone see
+    everyone else's translated papers through the library page.
+    """
+    uid = _uid.get()
+    if not uid or uid == OWNER_UID:
+        return DEFAULT_OUTPUT
+    return DEFAULT_OUTPUT / "users" / uid
 
 DEFAULTS: dict = {
     "exe_path": "",
@@ -71,6 +172,13 @@ DEFAULTS: dict = {
         "api_key_enc": "",
     },
 }
+
+
+def defaults() -> dict:
+    """``DEFAULTS`` with the identity-aware output folder applied."""
+    data = dict(DEFAULTS)
+    data["output_dir"] = str(default_output_dir())
+    return data
 
 
 # --------------------------------------------------------------------------- #
@@ -158,10 +266,10 @@ def load_raw() -> dict:
     try:
         data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            return _merge(DEFAULTS, data)
+            return _merge(defaults(), data)
     except (OSError, ValueError):
         pass
-    return dict(DEFAULTS)
+    return defaults()
 
 
 def save_raw(settings: dict) -> None:
@@ -171,17 +279,33 @@ def save_raw(settings: dict) -> None:
     )
 
 
+def _mask(secret: str) -> str:
+    """Enough for a human to recognise a key, not enough to use it."""
+    if not secret:
+        return ""
+    if len(secret) <= 8:
+        return "*" * len(secret)
+    return f"{secret[:4]}…{secret[-4:]}"
+
+
 def public_settings() -> dict:
-    """Settings with decrypted API keys, safe to hand to the local UI."""
+    """Settings safe to hand to a browser.
+
+    API keys are never included: the page only learns whether one is stored and
+    a masked hint, so opening the settings panel on someone else's screen (or
+    over a public tunnel) cannot leak a usable credential.
+    """
     settings = load_raw()
     providers = {}
     for pid, data in (settings.get("providers") or {}).items():
         if not isinstance(data, dict):
             continue
+        enc = data.get("api_key_enc", "")
         providers[pid] = {
             "base_url": data.get("base_url", ""),
             "model": data.get("model", ""),
-            "api_key": unprotect(data.get("api_key_enc", "")),
+            "api_key_set": bool(enc),
+            "api_key_hint": _mask(unprotect(enc)),
             "remember": bool(data.get("remember", False)),
         }
     settings["providers"] = providers
@@ -196,22 +320,46 @@ def public_settings() -> dict:
     return settings
 
 
+def provider_api_key(provider_id: str) -> str:
+    """Decrypted key for one provider — server side only.
+
+    The browser never receives this; a request that leaves ``api_key`` out is
+    treated as "use the stored one".
+    """
+    data = (load_raw().get("providers") or {}).get(provider_id) or {}
+    if not isinstance(data, dict):
+        return ""
+    return unprotect(str(data.get("api_key_enc") or ""))
+
+
 def save_public(payload: dict) -> dict:
     """Persist settings coming from the UI, encrypting API keys again."""
     settings = load_raw()
+    existing_providers = settings.get("providers") or {}
     providers = {}
     for pid, data in (payload.get("providers") or {}).items():
         if not isinstance(data, dict):
             continue
-        api_key = (data.get("api_key") or "").strip()
         remember = bool(data.get("remember"))
+        previous = existing_providers.get(pid)
+        previous_enc = (
+            str(previous.get("api_key_enc") or "") if isinstance(previous, dict) else ""
+        )
+        raw_key = data.get("api_key")
+        if isinstance(raw_key, str) and raw_key.strip():
+            enc = protect(raw_key.strip()) if remember else ""
+        elif "api_key" in data and raw_key is None:
+            enc = ""  # explicit "forget the saved key"
+        else:
+            # The page never receives the key any more, so "no field" means
+            # "leave the stored one alone" rather than "clear it".
+            enc = previous_enc if remember else ""
         providers[pid] = {
             "base_url": (data.get("base_url") or "").strip(),
             "model": (data.get("model") or "").strip(),
             "remember": remember,
-            "api_key_enc": protect(api_key) if (remember and api_key) else "",
-            # keep the plain key in memory only via the response below
-            "_plain": api_key,
+            "api_key_enc": enc,
+            "_plain": unprotect(enc),
         }
     stored = {}
     for key, value in payload.items():
@@ -237,7 +385,7 @@ def save_public(payload: dict) -> dict:
         pid: {k: v for k, v in data.items() if k != "_plain"}
         for pid, data in providers.items()
     }
-    for key, value in DEFAULTS.items():
+    for key, value in defaults().items():
         if key == "ai":
             stored["ai"] = {
                 **DEFAULTS["ai"],
@@ -253,7 +401,8 @@ def save_public(payload: dict) -> dict:
             "base_url": data["base_url"],
             "model": data["model"],
             "remember": data["remember"],
-            "api_key": data["_plain"],
+            "api_key_set": bool(data["api_key_enc"]),
+            "api_key_hint": _mask(data["_plain"]),
         }
         for pid, data in providers.items()
     }
@@ -316,7 +465,7 @@ def save_ai_settings(payload: dict) -> dict:
 
 
 def ensure_dirs() -> None:
-    for path in (APP_DIR, GLOSSARY_DIR, UPLOAD_DIR, Path(DEFAULTS["output_dir"])):
+    for path in (APP_DIR, GLOSSARY_DIR, UPLOAD_DIR, default_output_dir()):
         try:
             path.mkdir(parents=True, exist_ok=True)
         except OSError:

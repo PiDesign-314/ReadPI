@@ -21,5 +21,5 @@ desktop.ini
 .DS_Store
 
 dist/*
-!dist/babeldoc-zotero-1.0.6.xpi
+!dist/babeldoc-zotero-1.0.7.xpi
 runtime/

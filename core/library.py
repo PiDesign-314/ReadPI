@@ -192,7 +192,7 @@ def watched_dirs() -> list[str]:
     result: list[str] = []
     candidates = [
         settings.get("output_dir"),
-        config.DEFAULTS["output_dir"],
+        str(config.default_output_dir()),
         *_load_extra_dirs(),
     ]
     for raw in candidates:

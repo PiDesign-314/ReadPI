@@ -14,6 +14,7 @@ var BabeldocPrefs = {
 	PREF: {
 		launchInfoPath: "extensions.babeldoc.launchInfoPath",
 		appPath: "extensions.babeldoc.appPath",
+		host: "extensions.babeldoc.host",
 		port: "extensions.babeldoc.port",
 		autoLaunch: "extensions.babeldoc.autoLaunch",
 		passPage: "extensions.babeldoc.passPage"
@@ -117,6 +118,22 @@ var BabeldocPrefs = {
 		this._status("已设置 launch-info.json：" + file);
 	},
 
+	/**
+	 * Base URLs to probe, same rule as the add-on: a configured remote server
+	 * replaces the local scan entirely.
+	 */
+	_baseURLs(info) {
+		const raw = this._prefString("host");
+		if (raw) {
+			let base = raw;
+			if (!/^https?:\/\//i.test(base)) base = "http://" + base;
+			return [base.replace(/\/+$/, "")];
+		}
+		return this._candidatePorts(info).map(function (port) {
+			return "http://127.0.0.1:" + port;
+		});
+	},
+
 	/** "检测" button: find the app, then fetch /api/zotero/status for details. */
 	async test() {
 		this._status("正在检测…");
@@ -127,12 +144,11 @@ var BabeldocPrefs = {
 		catch (e) {
 			this._log("read launch-info failed: " + e);
 		}
-		const ports = this._candidatePorts(info);
-		for (const port of ports) {
-			const health = await this._getJSON("http://127.0.0.1:" + port + "/api/health", 900);
+		for (const base of this._baseURLs(info)) {
+			const health = await this._getJSON(base + "/api/health", 900);
 			if (!health || health.app !== this.APP_NAME) continue;
-			const status = await this._getJSON("http://127.0.0.1:" + port + "/api/zotero/status", 2000);
-			let detail = "已连接 · 端口 " + port;
+			const status = await this._getJSON(base + "/api/zotero/status", 2000);
+			let detail = "已连接 · " + base.replace(/^https?:\/\//, "");
 			if (status) {
 				const count = typeof status.link_count === "number" ? status.link_count : "?";
 				const version = status.plugin && status.plugin.version ? status.plugin.version : "未打包";
@@ -151,18 +167,22 @@ var BabeldocPrefs = {
 	async openApp() {
 		this._status("正在打开 ReadPI…");
 		const info = await this._readLaunchInfo();
-		for (const port of this._candidatePorts(info)) {
-			const health = await this._getJSON("http://127.0.0.1:" + port + "/api/health", 800);
+		for (const base of this._baseURLs(info)) {
+			const health = await this._getJSON(base + "/api/health", 800);
 			if (health && health.app === this.APP_NAME) {
 				try {
-					Zotero.launchURL("http://127.0.0.1:" + port + "/");
+					Zotero.launchURL(base + "/");
 				}
 				catch (e) {
 					this._log("launchURL failed: " + e);
 				}
-				this._status("已在浏览器中打开 ReadPI（端口 " + port + "）。");
+				this._status("已在浏览器中打开 ReadPI（" + base + "）。");
 				return;
 			}
+		}
+		if (this._prefString("host")) {
+			this._status("连不上远程 ReadPI（" + this._prefString("host") + "）。");
+			return;
 		}
 		const launched = this._launch(info);
 		if (!launched.ok) {

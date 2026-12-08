@@ -12,6 +12,14 @@
 		</description>
 
 		<hbox align="center">
+			<label value="服务器地址"/>
+			<html:input type="text" style="width: 320px"
+			           preference="extensions.babeldoc.host"
+			           placeholder="例如 100.106.113.25:8081；留空 = 只连本机 127.0.0.1"/>
+			<description>填了远程地址后，插件只连它，不再查找本机服务、也不会尝试启动 ReadPI</description>
+		</hbox>
+
+		<hbox align="center">
 			<label value="启动器路径"/>
 			<html:input type="text" style="width: 320px"
 			           preference="extensions.babeldoc.appPath"

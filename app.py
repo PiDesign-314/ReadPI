@@ -8,6 +8,8 @@ The UI never leaves 127.0.0.1; API keys are stored with Windows DPAPI.
 
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import json
 import mimetypes
 import os
@@ -23,7 +25,17 @@ import uuid
 import webbrowser
 from pathlib import Path
 
-from flask import Flask, Response, jsonify, request, send_file, send_from_directory
+from flask import (
+    Flask,
+    Response,
+    g,
+    has_request_context,
+    jsonify,
+    redirect,
+    request,
+    send_file,
+    send_from_directory,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
@@ -39,10 +51,13 @@ from core import (  # noqa: E402
     pdfexport,
     pdfinfo,
     presets,
+    progress,
     providers,
     runner,
+    session as web_session,
     toc as toc_reader,
     update,
+    usage,
     zotero,
     zotero_library,
 )
@@ -50,7 +65,7 @@ from core.languages import LANGUAGES  # noqa: E402
 
 WEB_DIR = BASE_DIR / "web"
 
-APP_VERSION = "1.9.1"
+APP_VERSION = "1.9.2"
 # The reader checks these before trusting the server with the newer annotation
 # types; a stale process keeps an old API alive and silently drops them.  The
 # Zotero add-on uses "zotero" (plus the optional features) to tell a capable
@@ -268,6 +283,100 @@ def upload_font():
     return _json({"font": entry})
 
 
+#: Endpoints that must not mint an identity: uptime probes and browser
+#: favicon fetches arrive without a cookie, and minting one per probe would
+#: litter ``users/`` with empty folders and inflate the counters.
+_IDENTITY_FREE_PATHS = frozenset({"/api/health", "/favicon.ico", "/favicon.svg"})
+
+#: Per-browser isolation is for the shared phone deployment only. The Windows
+#: desktop build is single-user and must keep using its existing folder, so it
+#: stays off unless the launcher asks for it.
+MULTIUSER = (os.environ.get("READPI_MULTIUSER") or "").strip().lower() in {"1", "true", "yes"}
+
+#: The owner's own machines all sit on one tailnet, so the tailnet itself is the
+#: identity: any request arriving from it is "me", on whatever device. Guests
+#: come in through the public tunnel and still get their own cookie identity.
+_TAILNET_V4 = ipaddress.ip_network("100.64.0.0/10")
+_TAILNET_V6_PREFIX = "fd7a:115c:a1e0:"
+
+
+def _client_ip() -> str:
+    # nginx overwrites X-Real-IP with $remote_addr, so it is the only header we
+    # can trust here (X-Forwarded-For appends to whatever the client sent).
+    forwarded = (request.headers.get("X-Real-IP") or "").strip()
+    return forwarded or (request.remote_addr or "")
+
+
+def _from_tailnet(text: str) -> bool:
+    value = (text or "").strip()
+    if not value:
+        return False
+    if value.lower().startswith(_TAILNET_V6_PREFIX):
+        return True
+    try:
+        return ipaddress.ip_address(value) in _TAILNET_V4
+    except ValueError:
+        return False
+
+
+@app.before_request
+def _bind_identity():
+    """Give every visitor their own data folder (see core/session.py)."""
+    if not MULTIUSER:
+        g.uid = None
+        g.needs_cookie = False
+        g.uid_token = config.set_uid(None)
+        return None
+    if (
+        request.method in {"HEAD", "OPTIONS"}
+        or request.path in _IDENTITY_FREE_PATHS
+        # Machine callers (the workbench polls the admin endpoint) never carry a
+        # cookie, so minting one per poll would invent a fake user every beat.
+        or request.path.startswith("/api/admin/")
+    ):
+        g.uid = None
+        g.needs_cookie = False
+        g.uid_token = config.set_uid(None)
+        return None
+
+    if _from_tailnet(_client_ip()):
+        uid, needs_cookie = config.OWNER_UID, False
+    else:
+        uid, needs_cookie = web_session.resolve_uid(
+            request.cookies.get(web_session.COOKIE_NAME),
+            request.args.get("owner"),
+        )
+    g.uid = uid
+    g.needs_cookie = needs_cookie
+    g.uid_token = config.set_uid(uid)
+    usage.record(uid)
+    # Claiming the owner folder must not leave the token in the address bar.
+    if needs_cookie and request.args.get("owner") and request.method == "GET":
+        return redirect(request.path or "/")
+
+
+@app.teardown_request
+def _unbind_identity(_exc=None):
+    token = g.pop("uid_token", None)
+    if token is not None:
+        config.reset_uid(token)
+
+
+@app.after_request
+def _attach_identity_cookie(response):
+    if getattr(g, "needs_cookie", False) and getattr(g, "uid", None):
+        response.set_cookie(
+            web_session.COOKIE_NAME,
+            g.uid,
+            max_age=web_session.COOKIE_MAX_AGE,
+            httponly=True,
+            samesite="Lax",
+            path="/",
+        )
+        g.needs_cookie = False
+    return response
+
+
 @app.after_request
 def _no_cache(response):
     if response.mimetype in {"text/html", "application/javascript", "text/css"}:
@@ -389,6 +498,26 @@ def viewer_page():
     return send_from_directory(WEB_DIR, "viewer.html")
 
 
+@app.get("/api/progress")
+def get_progress():
+    """Reading position for one document (or the recent list when path is empty)."""
+    raw_path = (request.args.get("path") or "").strip()
+    if not raw_path:
+        return _json({"items": progress.recent(20)})
+    entry = progress.get(raw_path)
+    return _json({"page": int(entry["page"]) if entry else 0, "entry": entry})
+
+
+@app.post("/api/progress")
+def save_progress():
+    payload = request.get_json(silent=True) or {}
+    raw_path = str(payload.get("path") or "").strip()
+    if not raw_path:
+        return _error("缺少 path")
+    entry = progress.set_position(raw_path, payload.get("page") or 1, payload.get("pages") or 0)
+    return _json({"ok": True, "entry": entry})
+
+
 @app.get("/api/health")
 def health():
     return _json(
@@ -400,6 +529,32 @@ def health():
             "build": BUILD_ID,
         }
     )
+
+
+def _admin_call_allowed() -> bool:
+    """Gate for the read-only usage endpoint.
+
+    A shared secret is the real lock; the address check only narrows accidental
+    exposure when the app is reached directly. Behind the phone's nginx every
+    request arrives from 127.0.0.1, so the token is what actually decides.
+    """
+    expected = (os.environ.get("READPI_ADMIN_TOKEN") or "").strip()
+    if not expected:
+        return False
+    supplied = request.headers.get("X-Admin-Token") or request.args.get("token") or ""
+    return hmac.compare_digest(supplied, expected)
+
+
+@app.get("/api/admin/usage")
+def admin_usage():
+    """Who has used this instance, and how much (see core/usage.py).
+
+    Counters only — an anonymous id plus first/last seen, request and job
+    counts. No addresses, no user agents, no document names.
+    """
+    if not _admin_call_allowed():
+        return _error("没有权限", 403)
+    return _json({"users": usage.snapshot(), "uid": config.current_uid()})
 
 
 @app.post("/api/quit")
@@ -662,7 +817,12 @@ def _normalize_job_payload(payload: dict) -> tuple[dict, list[str]]:
     else:
         base_url = (payload.get("base_url") or provider_state.get("base_url") or preset["base_url"]).strip()
         model = (payload.get("model") or provider_state.get("model") or (preset["models"][0] if preset["models"] else "")).strip()
-        api_key = (payload.get("api_key") or provider_state.get("api_key") or "").strip()
+        api_key = (
+            payload.get("api_key")
+            or provider_state.get("api_key")
+            or config.provider_api_key(provider_id)
+            or ""
+        ).strip()
         if provider_id == "ollama" and not api_key:
             api_key = "ollama"
 
@@ -710,7 +870,7 @@ def _normalize_job_payload(payload: dict) -> tuple[dict, list[str]]:
         "save_glossary": save_glossary,
         "skip_references": bool(payload.get("skip_references", True)),
         "reference_page": payload.get("reference_page") or "",
-        "output_dir": str(Path(payload.get("output_dir") or config.DEFAULTS["output_dir"])),
+        "output_dir": str(Path(payload.get("output_dir") or config.default_output_dir())),
         "watermark": payload.get("watermark") or "no_watermark",
         "open_when_done": bool(payload.get("open_when_done", True)),
         "qps": min(int(payload.get("qps") or 4), 2) if provider_id == "google_free" else int(payload.get("qps") or 4),
@@ -774,9 +934,12 @@ def _start_job(payload: dict):
         pass
 
     try:
-        return manager.start(cfg, files, exe)
+        job = manager.start(cfg, files, exe)
     except RuntimeError as exc:
         raise _JobStartError(str(exc), status=409, code="job_running") from exc
+    if has_request_context():
+        usage.record(getattr(g, "uid", None), job_started=True)
+    return job
 
 
 @app.post("/api/jobs")
@@ -1148,6 +1311,13 @@ def test_connection():
     payload = request.get_json(silent=True) or {}
     base_url = (payload.get("base_url") or "").strip().rstrip("/")
     api_key = (payload.get("api_key") or "").strip()
+    if not api_key:
+        # The panel no longer receives the key, so "test" without typing means
+        # "test the stored one".
+        provider_id = (payload.get("provider") or "").strip()
+        if not provider_id:
+            provider_id = str(config.load_raw().get("active_provider") or "")
+        api_key = config.provider_api_key(provider_id)
     model = (payload.get("model") or "").strip()
     if not base_url or not model:
         return _error("请先填写 API 地址与模型")

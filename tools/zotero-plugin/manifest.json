@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "ReadPI",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "在 ReadPI 中翻译或阅读 Zotero PDF，并在结果库查看 Zotero 文库。",
   "author": "PiDesign",
   "icons": {
