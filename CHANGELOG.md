@@ -35,8 +35,10 @@
 - React Bits Dock 导航、顶部标题防重叠、从阅读器返回翻译页时恢复任务进度；翻译进度可收起 / 展开。
 - 同名论文再次翻译产生的自动编号产物（如 `name_译文 (2).pdf`、`name_双语对照 (2).pdf`、
   `name_术语表 (2).csv`）可被结果库与 Zotero 正常识别。
+- 修复同一时钟刻度内连续写入两条阅读进度时，「最近阅读」顺序可能不稳定的问题：
+  `updated_at` 现在保证严格递增。
 - 回归测试：`tests/test_translate_qa.py`、`tests/test_smoke.py`、`tests/test_pricing_sync.py`、
-  `tests/test_pdf_overlay_fix.py`、`tests/test_zotero_library.py` 等。
+  `tests/test_progress.py`、`tests/test_pdf_overlay_fix.py`、`tests/test_zotero_library.py` 等。
 
 ## v1.9.3 — 2026-12-08
 

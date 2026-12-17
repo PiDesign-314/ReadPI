@@ -65,6 +65,20 @@ def test_clamped_and_recent(store):
     assert len(recent) == 2
 
 
+def test_recent_breaks_timestamp_ties(store, monkeypatch):
+    """Windows' clock can return the same time for two back-to-back writes."""
+    monkeypatch.setattr(progress.time, "time", lambda: 1000.0)
+    config.set_uid(config.OWNER_UID)
+    progress.set_position(DOC, 1, 1)
+    progress.set_position("/tmp/other.pdf", 2, 3)
+
+    recent = progress.recent(5)
+    assert [entry["path"] for entry in recent] == [
+        str(Path("/tmp/other.pdf").expanduser()),
+        str(Path(DOC).expanduser()),
+    ]
+
+
 def test_forget(store):
     config.set_uid(config.OWNER_UID)
     progress.set_position(DOC, 5, 9)

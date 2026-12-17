@@ -77,14 +77,24 @@ def set_position(path: str | Path, page: int, pages: int = 0) -> dict[str, Any]:
     except (TypeError, ValueError):
         pages = 0
 
-    entry = {
-        "path": str(Path(str(path)).expanduser()),
-        "page": page,
-        "pages": pages,
-        "updated_at": time.time(),
-    }
     with _lock:
         data = _load()
+        # ``time.time()`` on Windows can return the same value for two quick
+        # calls.  Keep the timestamp strictly increasing so ``recent()`` still
+        # puts the latest position first when that happens.
+        now = time.time()
+        latest = max(
+            (float(item.get("updated_at") or 0) for item in data.values()),
+            default=0.0,
+        )
+        if now <= latest:
+            now = latest + 0.000001
+        entry = {
+            "path": str(Path(str(path)).expanduser()),
+            "page": page,
+            "pages": pages,
+            "updated_at": now,
+        }
         data[_key(path)] = entry
         if len(data) > MAX_ENTRIES:
             keep = sorted(
