@@ -62,8 +62,9 @@ def write_pdf(path: Path, pages: list[dict]) -> Path:
                 width=spec.get("width", 595), height=spec.get("height", 842)
             )
             for rect, text in spec.get("boxes", []):
+                kwargs = {"fontname": "china-s"} if spec.get("cjk") else {}
                 page.insert_textbox(
-                    pymupdf.Rect(*rect), text, fontsize=spec.get("fontsize", 9)
+                    pymupdf.Rect(*rect), text, fontsize=spec.get("fontsize", 9), **kwargs
                 )
         document.save(str(path))
     finally:
@@ -74,6 +75,13 @@ def write_pdf(path: Path, pages: list[dict]) -> Path:
 def mono_page(text: str = "") -> dict:
     boxes = [((72, 72, 523, 770), text)] if text else []
     return {"width": 595, "height": 842, "boxes": boxes}
+
+
+def cjk_page(text: str = "") -> dict:
+    """Like :func:`mono_page`, but written with a built-in CJK font."""
+    spec = mono_page(text)
+    spec["cjk"] = True
+    return spec
 
 
 def dual_page(left: str = "", right: str = "") -> dict:
@@ -192,6 +200,75 @@ def test_mono_healthy_output_is_ok(workdir):
     # PDF-only mode estimates one paragraph per long source text block.
     assert report["expected_paragraphs"] == 2, report
     assert report["translated_paragraphs"] == 2, report
+
+
+def test_copied_source_is_flagged_as_untranslated_for_cjk_target(workdir):
+    """A model that echoes the source language must not pass as translated."""
+    source, output = mono_pair(workdir, [mono_page(LONG_TEXT)])
+
+    report = translate_qa.verify(source, output, "译文", lang_out="zh")
+
+    assert report["checked"] is True, report
+    assert report["ok"] is False, report
+    assert report["missing"] == [], "the text is there, it is just not Chinese"
+    assert report["translation_missing"] is True, report
+    assert "中日韩字符" in report["translation_missing_reason"], report
+    assert any("请检查网络连接与 API Key" in line for line in report["warnings"]), report[
+        "warnings"
+    ]
+    assert not any("校验通过" in line for line in translate_qa.summarize(report)), report
+
+
+def test_translated_chinese_output_passes_the_language_check(workdir):
+    chinese = "这是一段用于校验语言检查的中文译文，内容与原文意思一致，术语保持不变。" * 12
+    source, output = mono_pair(workdir, [cjk_page(chinese)])
+
+    report = translate_qa.verify(source, output, "译文", lang_out="zh")
+
+    assert report["ok"] is True, report
+    assert report["translation_missing"] is False, report
+    assert report["warnings"] == [], report["warnings"]
+
+
+def test_non_cjk_target_with_changed_text_passes(workdir):
+    source, output = mono_pair(workdir, [mono_page(SHORT_TEXT)])
+
+    report = translate_qa.verify(source, output, "译文", lang_out="en")
+
+    assert report["ok"] is True, report
+    assert report["translation_missing"] is False, report
+
+
+def test_identical_output_is_flagged_for_same_script_target(workdir):
+    """Targets that share the source script are checked by text similarity."""
+    source, output = mono_pair(workdir, [mono_page(LONG_TEXT)])
+
+    report = translate_qa.verify(source, output, "译文", lang_out="en")
+
+    assert report["checked"] is True, report
+    assert report["ok"] is False, report
+    assert report["translation_missing"] is True, report
+    assert "模型没有翻译" in report["translation_missing_reason"], report
+
+
+def test_language_check_is_skipped_when_target_is_unknown(workdir):
+    source, output = mono_pair(workdir, [mono_page(LONG_TEXT)])
+
+    report = translate_qa.verify(source, output, "译文")
+
+    assert report["ok"] is True, report
+    assert report["translation_missing"] is False, report
+
+
+def test_chinese_source_translated_to_english_is_not_flagged(workdir):
+    """Checking the output script must not punish a CJK source."""
+    chinese = "这是一篇中文原文，用来确认语言检查不会把它误判成未翻译的文档。" * 12
+    source, output = mono_pair(workdir, [mono_page(SHORT_TEXT)], [cjk_page(chinese)])
+
+    report = translate_qa.verify(source, output, "译文", lang_out="en")
+
+    assert report["ok"] is True, report
+    assert report["translation_missing"] is False, report
 
 
 def test_mono_erased_paragraph_is_reported(workdir):

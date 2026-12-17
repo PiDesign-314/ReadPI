@@ -1,5 +1,49 @@
 # 更新日志
 
+## v1.9.4 — 2026-12-13
+
+### 译文未生成不再显示「翻译完成」
+
+- **问题**：模型调用全部失败（断网、API Key 无效、额度用尽等）时，BabelDOC 会静默保留原文并正常退出。
+  段落级完整性校验只检查「每段有没有文字」，于是整篇英文的「译文」也能通过，界面显示「翻译完成」
+  并交付一份原文副本。
+- **修复**：`core/translate_qa.py` 的产物校验新增 `translation_missing`：中文 / 日文 / 韩文目标统计产物中的
+  中日韩字符，少于 `max(20, 0.4%)` 即判定没有生成译文；其它目标比较规范化后的原文与产物文本，
+  相似度 ≥ 95% 时视为原样返回。`translation_missing_reason` 记录具体原因，`warnings` 提示
+  「译文未生成：结果 PDF 仍是原文…请检查网络连接与 API Key」。
+- **任务状态**：`core/runner.py` 对这类结果直接标记任务失败（`status="failed"`），不再显示 100% 与完成提示；
+  结果 JSON 新增 `translation_missing`，`quality` 汇总新增同名字段，`incomplete` 只反映段落缺失。
+- **边界**：调用方未提供 `lang_out` 时跳过这项判断，避免把「不改变文字的对照」或中文源文误报成未翻译；
+  `tests/test_translate_qa.py` 覆盖中文 / 英文目标、中文源文、目标未知等情形。
+
+### 费用估算跟随官网价格
+
+- 新增 `core/pricing_sync.py`：依次从 DeepSeek 官方定价、OpenRouter 公开模型 API、models.dev 目录同步
+  模型单价，结果落盘缓存并每 12 小时刷新一次；刷新失败保留上次成功价格，不阻塞翻译任务。
+- 设置页显示价格来源（官网同步 / 官方目录 / 内置参考价 / 手动覆盖）、更新时间与缓存命中 / 输出价格；
+  DeepSeek 按高峰价估算并提示空闲时段约半价，未知模型可手动覆盖单价，任务费用预估使用同一价格来源。
+- 新增 `/api/pricing`、`/api/pricing/refresh`，`core/pricing.py` 支持安装同步价格表并保留内置表兜底。
+
+### 扫描版 PDF 译文与英文底图叠字
+
+- 新增 `core/pdf_overlay_fix.py`：针对「整页底图 + OCR 文字层」的 IEEE 风格扫描页，翻译并重排后
+  BabelDOC 会把整页原图一起保留，原英文底图与中文译文叠在一起。产物校验后只移除译文半页的整页
+  图片绘制块（原文扫描页保留；双语稿不动原文半页），任务日志记录修复页数。
+
+### 界面与结果识别
+
+- React Bits Dock 导航、顶部标题防重叠、从阅读器返回翻译页时恢复任务进度；翻译进度可收起 / 展开。
+- 同名论文再次翻译产生的自动编号产物（如 `name_译文 (2).pdf`、`name_双语对照 (2).pdf`、
+  `name_术语表 (2).csv`）可被结果库与 Zotero 正常识别。
+- 回归测试：`tests/test_translate_qa.py`、`tests/test_smoke.py`、`tests/test_pricing_sync.py`、
+  `tests/test_pdf_overlay_fix.py`、`tests/test_zotero_library.py` 等。
+
+## v1.9.3 — 2026-12-08
+
+### Zotero 附件
+
+- 支持从同机 WebDAV 目录自动提取 Zotero 附件的 PDF 与缩略图，文献缺附件路径时仍可在 ReadPI 中打开。
+
 ## v1.9.2 — 2026-12-08
 
 ### 手机共享部署（多用户）

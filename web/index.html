@@ -15,13 +15,12 @@
 
   <header class="topbar">
     <div class="topbar-inner">
-      <div class="brand">
+      <a class="brand" id="brand-home" href="/" title="返回首页" aria-label="ReadPI 首页">
         <img class="mark-logo" src="/favicon.svg?v=140" width="30" height="30" alt="ReadPI">
         <div class="brand-text">
           <h1>ReadPI</h1>
-          <p>PDF 论文翻译 · 保留原始排版</p>
         </div>
-      </div>
+      </a>
       <div class="topbar-right">
         <button class="pill-btn topbar-settings" id="btn-settings-entry" type="button"
                 title="翻译设置：服务商、模型、API Key" aria-haspopup="dialog"
@@ -82,11 +81,10 @@
           <i class="beacon" aria-hidden="true"></i>本地运行 · 密钥不出本机
         </span>
 
+        <!-- 品牌名沿用现成的 .grad 渐变，与全局强调色保持同一套色板。 -->
         <h2 class="hero-title">
-          把 PDF 拖进来<br>
-          <span class="grad">版式照旧</span>，只换语言
+          <span class="grad">Read Pi</span>
         </h2>
-        <p class="hero-sub">公式、图表、双栏与页码都留在原位，译文以双语对照呈现。</p>
 
         <div class="hero-drop" id="hero-drop" role="button" tabindex="0"
              aria-label="拖拽 PDF 到此处，或点击选择文件">
@@ -309,7 +307,7 @@
         
         <div class="group-card">
 
-          <p class="subhead">语言</p>
+          <p class="subhead">服务与语言</p>
           <div class="rows">
             <div class="row">
               <label for="lang-out">目标语言</label>
@@ -337,6 +335,33 @@
                 </div>
                 <datalist id="model-options"></datalist>
               </div>
+            </div>
+            <!-- 模型与 API 连接同组：地址、Key 与模型一起配置，字段名和
+                 app.js 中的绑定保持不变。 -->
+            <div class="row">
+              <label for="base-url">API 地址</label>
+              <div class="select-wrap">
+                <input id="base-url" placeholder="https://…/v1" spellcheck="false"
+                       autocomplete="off">
+              </div>
+            </div>
+            <div class="row">
+              <label for="api-key">API Key</label>
+              <div class="select-wrap">
+                <input id="api-key" type="password" placeholder="sk-…" spellcheck="false"
+                       autocomplete="off">
+                <button class="inline-action" id="btn-reveal" type="button">显示</button>
+              </div>
+            </div>
+            <div class="row toggle-row">
+              <div class="row-text">
+                <label class="row-label" for="remember-key">记住 Key</label>
+                <p class="hint">用 Windows DPAPI 加密，仅本机可解密</p>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="remember-key">
+                <span class="track"></span>
+              </label>
             </div>
           </div>
 
@@ -414,31 +439,6 @@
                 <div class="select-wrap"><select id="lang-in"></select></div>
               </div>
               <div class="row">
-                <label for="base-url">API 地址</label>
-                <div class="select-wrap">
-                  <input id="base-url" placeholder="https://…/v1" spellcheck="false"
-                         autocomplete="off">
-                </div>
-              </div>
-              <div class="row">
-                <label for="api-key">API Key</label>
-                <div class="select-wrap">
-                  <input id="api-key" type="password" placeholder="sk-…" spellcheck="false"
-                         autocomplete="off">
-                  <button class="inline-action" id="btn-reveal" type="button">显示</button>
-                </div>
-              </div>
-              <div class="row toggle-row">
-                <div class="row-text">
-                  <label class="row-label" for="remember-key">记住 Key</label>
-                  <p class="hint">用 Windows DPAPI 加密，仅本机可解密</p>
-                </div>
-                <label class="switch">
-                  <input type="checkbox" id="remember-key">
-                  <span class="track"></span>
-                </label>
-              </div>
-              <div class="row">
                 <label for="qps">并发 QPS</label>
                 <div class="select-wrap"><input id="qps" type="number" min="1" max="200" step="1"></div>
               </div>
@@ -476,18 +476,42 @@
                   <input id="term-model" placeholder="留空则与翻译模型相同" spellcheck="false">
                 </div>
               </div>
+              <div class="row price-summary-row">
+                <div class="row-text">
+                  <span class="row-label">官方参考价</span>
+                  <p class="hint" id="price-detail">正在读取官网价格…</p>
+                  <p class="hint price-meta" id="price-meta"></p>
+                </div>
+                <div class="price-side">
+                  <span class="price-badge" id="price-badge" data-state="loading">同步中</span>
+                  <button class="inline-action" id="btn-price-refresh" type="button">刷新</button>
+                </div>
+              </div>
+              <div class="row toggle-row">
+                <div class="row-text">
+                  <label class="row-label" for="price-manual-enabled">手动覆盖</label>
+                  <p class="hint">官网价格不可用，或使用自定义模型时再开启</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="price-manual-enabled">
+                  <span class="track"></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="rows price-manual" id="price-manual" hidden>
               <div class="row">
                 <label for="price-input">输入价格</label>
                 <div class="select-wrap">
                   <input id="price-input" type="number" min="0" step="0.01"
-                         placeholder="每百万 tokens，留空用参考价">
+                         placeholder="每百万 tokens">
                 </div>
               </div>
               <div class="row">
                 <label for="price-output">输出价格</label>
                 <div class="select-wrap">
                   <input id="price-output" type="number" min="0" step="0.01"
-                         placeholder="每百万 tokens，留空用参考价">
+                         placeholder="每百万 tokens">
                 </div>
               </div>
               <div class="row">

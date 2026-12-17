@@ -369,6 +369,40 @@ def test_usage_and_cost() -> None:
     print("PASS  token usage parsing + cost estimate")
 
 
+def test_quality_flags_language_failure() -> None:
+    """A PDF that is still in the source language must not look like a pass."""
+    untranslated = runner._job_quality(
+        [
+            {
+                "source": "a.pdf",
+                "qc": {
+                    "checked": True,
+                    "ok": False,
+                    "missing": [],
+                    "untranslated": [],
+                    "translation_missing": True,
+                    "warnings": ["译文未生成：结果 PDF 仍是原文，模型的每次调用都失败了。"],
+                },
+            }
+        ]
+    )
+    assert untranslated["checked"] is True
+    assert untranslated["translation_missing"] is True
+    assert untranslated["ok"] is False
+    assert untranslated["warnings"]
+
+    clean = runner._job_quality(
+        [
+            {
+                "source": "b.pdf",
+                "qc": {"checked": True, "ok": True, "missing": [], "untranslated": []},
+            }
+        ]
+    )
+    assert clean["ok"] is True and clean["translation_missing"] is False
+    print("PASS  language failure is not reported as a clean pass")
+
+
 def main() -> None:
     test_stage_detection()
     test_build_command()
@@ -378,6 +412,7 @@ def main() -> None:
     test_reference_detection()
     test_reference_mid_page()
     test_usage_and_cost()
+    test_quality_flags_language_failure()
     print("ALL OK")
 
 

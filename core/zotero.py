@@ -56,9 +56,17 @@ ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "tools" / "zotero-plugin"
 
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+_WEBDAV_KEY_RE = re.compile(r"^[A-Za-z0-9]{4,32}$")
 _ARTIFACT_KINDS = {"译文": "translation", "双语对照": "dual"}
+
+#: A second result for the same paper is stored as ``<name> (2).pdf`` by
+#: ``core.runner._unique_path``.  The marker must stay matchable: a re-run
+#: produces a new file instead of overwriting, and without this the newest
+#: translation would never be found by the library page or by Zotero open.
+DEDUPE_SUFFIX = r"(?: \(\d+\))?"
 _lock = threading.RLock()
 _hash_cache: dict[tuple[str, int, int], str] = {}
+_zip_info_cache: dict[tuple[str, int, int], tuple[str, int] | None] = {}
 
 
 class ZoteroError(Exception):
@@ -111,6 +119,117 @@ def links_file() -> Path:
 
 def launch_file() -> Path:
     return data_dir() / "launch-info.json"
+
+
+def webdav_cache_dir() -> Path:
+    return data_dir() / "webdav-cache"
+
+
+def webdav_dir() -> Path | None:
+    """Folder holding Zotero WebDAV ``<attachment_key>.zip`` archives, if present."""
+    override = (os.environ.get("READPI_WEBDAV_ZOTERO_DIR") or "").strip()
+    if override:
+        folder = Path(override)
+        return folder if folder.is_dir() else None
+    if config.current_uid() not in {None, config.OWNER_UID}:
+        return None
+    for candidate in (
+        config.BASE_APP_DIR.parent.parent / "zotero-files" / "zotero",
+        Path("/opt/readpi/zotero-files/zotero"),
+    ):
+        try:
+            if candidate.is_dir():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def webdav_zip_path(attachment_key: str) -> Path | None:
+    key = str(attachment_key or "").strip()
+    if not _WEBDAV_KEY_RE.match(key):
+        return None
+    folder = webdav_dir()
+    if folder is None:
+        return None
+    candidate = folder / f"{key}.zip"
+    try:
+        return candidate if candidate.is_file() else None
+    except OSError:
+        return None
+
+
+def _pick_pdf_entry(archive: zipfile.ZipFile) -> zipfile.ZipInfo | None:
+    for info in archive.infolist():
+        if info.is_dir():
+            continue
+        name = info.filename or ""
+        base = Path(name).name
+        if not name or name.startswith("__MACOSX/") or base.startswith("._"):
+            continue
+        if base.lower().endswith(".pdf"):
+            return info
+    return None
+
+
+def webdav_pdf_info(attachment_key: str) -> tuple[Path, str, int] | None:
+    """Return ``(zip_path, member_name, uncompressed_size)`` for a WebDAV zip."""
+    zp = webdav_zip_path(attachment_key)
+    if zp is None:
+        return None
+    try:
+        st = zp.stat()
+    except OSError:
+        return None
+    cache_key = (str(zp), int(st.st_mtime_ns), int(st.st_size))
+    if cache_key in _zip_info_cache:
+        cached = _zip_info_cache[cache_key]
+        return (zp, cached[0], cached[1]) if cached is not None else None
+    found: tuple[str, int] | None = None
+    try:
+        with zipfile.ZipFile(zp, "r") as archive:
+            entry = _pick_pdf_entry(archive)
+            if entry is not None:
+                found = (entry.filename, max(0, int(entry.file_size)))
+    except (OSError, zipfile.BadZipFile, ValueError):
+        found = None
+    if len(_zip_info_cache) > 512:
+        _zip_info_cache.clear()
+    _zip_info_cache[cache_key] = found
+    return (zp, found[0], found[1]) if found is not None else None
+
+
+def extract_webdav_pdf(attachment_key: str) -> Path | None:
+    """Extract (and cache) the PDF inside ``<attachment_key>.zip``."""
+    info = webdav_pdf_info(attachment_key)
+    if info is None:
+        return None
+    zp, member_name, expected_size = info
+    key = str(attachment_key).strip()
+    target = webdav_cache_dir() / key / safe_pdf_name(Path(member_name).name)
+    try:
+        if (
+            target.is_file()
+            and target.stat().st_size == expected_size
+            and target.stat().st_mtime >= zp.stat().st_mtime
+        ):
+            return target
+    except OSError:
+        pass
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".pdf.tmp")
+    try:
+        with zipfile.ZipFile(zp, "r") as archive:
+            with archive.open(member_name, "r") as src, tmp.open("wb") as dst:
+                shutil.copyfileobj(src, dst, length=1024 * 1024)
+        os.replace(tmp, target)
+    except (OSError, zipfile.BadZipFile, KeyError, RuntimeError, ValueError):
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return None
+    return target if target.is_file() else None
 
 
 def _ensure_dirs() -> None:
@@ -381,17 +500,15 @@ def _copy_attachment(source: Path, link_id: str, digest: str) -> tuple[Path, boo
 def _clean_meta(payload: dict) -> dict:
     value = payload if isinstance(payload, dict) else {}
     raw_path = str(value.get("path") or value.get("file") or "").strip()
-    if not raw_path:
-        raise ZoteroError(
-            "Zotero 没有提供附件路径。请先在 Zotero 中下载这个 PDF 附件。",
-            code="missing_path",
-            status=400,
-            retryable=True,
-        )
-    source = _resolve(raw_path)
+    attachment_key = _text(value.get("attachment_key") or value.get("attachmentID"), 40)
+    source = _resolve(raw_path) if raw_path else None
+    if (source is None or not source.is_file()) and attachment_key:
+        webdav_pdf = extract_webdav_pdf(attachment_key)
+        if webdav_pdf is not None and webdav_pdf.is_file():
+            source = webdav_pdf
     if source is None:
         raise ZoteroError(
-            "附件路径无法识别，请检查 Zotero 中的附件是否已经下载。",
+            "Zotero 没有提供附件路径。请先在 Zotero 中下载这个 PDF 附件。",
             code="missing_path",
             status=400,
             retryable=True,
@@ -416,7 +533,7 @@ def _clean_meta(payload: dict) -> dict:
         "path": source,
         "library_id": _text(value.get("library_id"), 40),
         "item_key": _text(value.get("item_key") or value.get("itemID"), 40),
-        "attachment_key": _text(value.get("attachment_key") or value.get("attachmentID"), 40),
+        "attachment_key": attachment_key,
         "doi": _text(value.get("doi"), MAX_DOI),
         "title": _text(value.get("title"), MAX_TITLE),
         "creators": _text(value.get("creators"), MAX_CREATORS),
@@ -504,13 +621,15 @@ def import_attachment(payload: dict) -> tuple[dict, bool]:
 def _artifact_regex(stem: str) -> re.Pattern:
     escaped = re.escape(stem)
     return re.compile(
-        rf"^{escaped}_(?P<kind>译文|双语对照)(?:（无水印）)?\.pdf$", re.IGNORECASE
+        rf"^{escaped}_(?P<kind>译文|双语对照)(?:（无水印）)?{DEDUPE_SUFFIX}\.pdf$",
+        re.IGNORECASE,
     )
 
 
 # Any artefact name, for the one-pass folder index used by the library page.
 _ARTIFACT_NAME_RE = re.compile(
-    r"^(?P<stem>.+?)_(?P<kind>译文|双语对照)(?:（无水印）)?\.pdf$", re.IGNORECASE
+    rf"^(?P<stem>.+?)_(?P<kind>译文|双语对照)(?:（无水印）)?{DEDUPE_SUFFIX}\.pdf$",
+    re.IGNORECASE,
 )
 
 

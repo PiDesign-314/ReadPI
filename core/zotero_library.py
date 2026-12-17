@@ -414,9 +414,35 @@ def _last_page(link: dict) -> int:
     return page
 
 
+def _resolve_attachment_size(attachment: dict | None, link: dict | None) -> int:
+    if not attachment:
+        return 0
+    size = int(attachment.get("size") or 0)
+    if size > 0:
+        return size
+    candidates = []
+    if link and link.get("imported_path"):
+        candidates.append(link["imported_path"])
+    if attachment.get("path"):
+        candidates.append(attachment["path"])
+    for raw in candidates:
+        try:
+            p = Path(str(raw))
+            if p.is_file():
+                return int(p.stat().st_size)
+        except OSError:
+            continue
+    info = zotero.webdav_pdf_info(attachment.get("key") or "")
+    if info is not None and info[2] > 0:
+        return info[2]
+    return 0
+
+
 def _enrich_item(item: dict, links: dict, artifacts: dict) -> dict:
-    attachment = item["attachments"][0] if item["attachments"] else None
+    attachment = dict(item["attachments"][0]) if item["attachments"] else None
     link = _find_link(item, links)
+    if attachment is not None:
+        attachment["size"] = _resolve_attachment_size(attachment, link)
     translated = {"translation": False, "dual": False}
     preferred = "original"
     last_page = 0
@@ -555,5 +581,11 @@ def attachment_path(library_id, item_key, attachment_key) -> Path | None:
             continue
         for attachment in item["attachments"]:
             if attachment["key"] == attachment_key:
-                return Path(attachment["path"])
+                candidate = Path(attachment["path"])
+                try:
+                    if candidate.is_file():
+                        return candidate
+                except OSError:
+                    pass
+                return zotero.extract_webdav_pdf(attachment_key)
     return None

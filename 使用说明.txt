@@ -65,7 +65,7 @@ Start.bat 和 BabelDOC Studio.exe 首次运行时会自动清除包内文件的�
 - 想从 Zotero 直接打开论文：在「翻译设置 → Zotero 集成」里下载插件，再到 Zotero 的
   工具 → 插件 → 从文件安装；之后在 Zotero 文献列表右键或 PDF 阅读器里点
   「在 ReadPI 中阅读」即可自动接入 PDF 并回到上次读到的位置。
-  插件 1.0.6 在 Zotero 文献工具栏增加一个 ReadPI 图标，可选「翻译 / 阅读 / 打开结果库」；
+  插件 1.0.7 在 Zotero 文献工具栏增加一个 ReadPI 图标，可选「翻译 / 阅读 / 打开结果库」；
   结果库显示 Zotero 的文件夹和带本地 PDF 的论文。需要运行 ReadPI 1.8.1 或更新版本；
   若提示检测到旧版本，请关闭占用端口的旧版应用后启动新版。
   详见 docs/ZOTERO-INTEGRATION.md。

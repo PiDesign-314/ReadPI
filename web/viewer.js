@@ -3618,38 +3618,83 @@
   }
 
   /* ------------------------------------------------------ icon artwork -- */
-  /* Hand-drawn SF-Symbols-like glyphs: 20×20 grid, 1.5px rounded strokes. */
+  /* Unified 24×24 geometric glyphs with subtle dual-tone fills. */
   const ICONS = {
-    select: '<path d="M5.4 3.3v11.2l3-2.7 1.9 4.2 2.2-.9-1.9-4.2h4.1z"/>',
-    text: '<path d="M4 5.3V3.7h12v1.6M10 3.7v12.2M7.4 15.9h5.2"/>',
-    note: '<path d="M4.2 3.7h11.6v8.3l-3.8 3.8H4.2z"/><path d="M15.8 12h-3.8v3.8"/>',
-    pen: '<path d="M13.5 3.4 16.6 6.5l-8.7 8.7-4 .9.9-4z"/><path d="m11.7 5.2 3.1 3.1"/>',
-    line: '<path d="M4.4 15.6 15.6 4.4"/><circle cx="4.4" cy="15.6" r="1.15" fill="currentColor" stroke="none"/><circle cx="15.6" cy="4.4" r="1.15" fill="currentColor" stroke="none"/>',
-    erase: '<path d="m8.7 15.7-4.9-4.9a1.5 1.5 0 0 1 0-2.1l5.2-5.2a1.5 1.5 0 0 1 2.1 0l4 4a1.5 1.5 0 0 1 0 2.1l-6.4 6.1z"/><path d="M6.1 7.2 12.7 13.8M4 16.4h12.2"/>',
-    highlighter: '<path d="M12.4 3.3 16.7 7.6 9.3 15H4.5v-4.8z"/><path d="M10.7 5 15 9.3M3.5 16.5h13"/>',
-    crayon: '<path d="M7.6 15.6 4.4 12.4l6.9-8.8 3.1 3.1z"/><path d="m11.8 4.4 3.2 3.2M3.8 16.5h12.4"/>',
-    hand: '<path d="M3.6 13.9c1.3-3.6 2.7-3.8 3.4-.9.7 2.9 2.1 3 3.2.5 1-2.4 2.4-2.6 3-.6.4 1.4 1.3 1.8 2.6 1.3"/>',
-    handSoft: '<path d="M3.7 12.7c2.7-1.5 5.2-1.5 7.9-.4 1.7.7 3.2.6 4.7-.2"/>',
-    handStrong: '<path d="M3.4 13.4c1.1-3 2.4-3.1 3.5-.5 1.1 2.7 2.4 2.8 3.5.2 1.1-2.7 2.4-2.8 3.5-.2 1.1 2.5 2.3 2.4 3.3.2"/>',
-    underline: '<path d="M6.3 3.8v6.1a3.7 3.7 0 0 0 7.4 0V3.8M4.6 16.2h10.8"/>',
-    pencil: '<path d="M14.1 3.6 16.4 5.9 7.4 14.9H5.1v-2.3z"/><path d="M4.2 17h6.4" stroke-dasharray="1.6 1.6"/>',
-    wavy: '<path d="M3.4 10.6c1.6-2.4 3.2-2.4 4.8 0s3.2 2.4 4.8 0 3.2-2.4 4.6-.3"/>',
-    font: '<path d="M3.3 15.8 7 5.2h1.2l3.7 10.6M4.9 12h6.1M14.4 15.8v-5.2M13 10.6h2.8"/>',
-    paper: '<rect x="4.2" y="2.9" width="11.6" height="14.2" rx="1.7"/><path d="M7.2 6.4h5.6M7.2 9.2h5.6M7.2 12h3.2"/>',
-    original: '<rect x="2.7" y="3.8" width="14.6" height="12.4" rx="1.8"/><path d="M10 3.8v12.4M17.3 6.4h-2.6M17.3 10h-2.6M17.3 13.6h-2.6"/>',
-    legend: '<path d="M3.6 10.2V4.1h6.1l6.7 6.7-6.1 6.1z"/><circle cx="6.6" cy="7.1" r="1" fill="currentColor" stroke="none"/>',
-    layout: '<rect x="2.6" y="3.8" width="14.8" height="12.4" rx="1.8"/><path d="M12.8 3.8v12.4"/>',
-    settings: '<path d="M4 6.4h12M4 13.6h12"/><circle cx="8" cy="6.4" r="1.9" fill="currentColor" stroke="none"/><circle cx="12.8" cy="13.6" r="1.9" fill="currentColor" stroke="none"/>',
-    up: '<path d="M10 15V5M6 9l4-4 4 4"/>',
-    down: '<path d="M10 5v10M6 11l4 4 4-4"/>',
-    copy: '<rect x="6.5" y="6.5" width="9" height="9" rx="1.6"/><path d="M4.5 12.5H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h7.5a1 1 0 0 1 1 1v.5"/>',
-    spark: '<path d="M10 2.6l1.55 4.25L15.8 8.4l-4.25 1.55L10 14.2 8.45 9.95 4.2 8.4l4.25-1.55z"/><path d="M15.4 13.2l.65 1.75 1.75.65-1.75.65-.65 1.75-.65-1.75-1.75-.65 1.75-.65z"/>',
-    trash: '<path d="M4.5 6h11M8 6V4.2h4V6M6.2 6l.7 10h6.2l.7-10M8.6 9v4M11.4 9v4"/>',
-    edit: '<path d="M13.6 3.4 16.6 6.4 7.8 15.2l-4 1 1-4z"/>',
-    search: '<circle cx="8.6" cy="8.6" r="4.6"/><path d="m12.2 12.2 4 4"/>',
+    select:
+      '<path d="M5.5 3.5v15.2l4-3.7 2.8 5.5 2.2-1-2.8-5.5h5.2Z" fill="currentColor" fill-opacity="0.16"/>' +
+      '<path d="M5.5 3.5v15.2l4-3.7 2.8 5.5 2.2-1-2.8-5.5h5.2Z"/>',
+    text: '<path d="M5 6.4V4.5h14v1.9M12 4.5v15M8.5 19.5h7"/>',
+    note:
+      '<path d="M4.5 4.5h15v10.2L14.7 19.5H4.5Z" fill="currentColor" fill-opacity="0.14"/>' +
+      '<path d="M4.5 4.5h15v10.2L14.7 19.5H4.5Z"/>' +
+      '<path d="M19.5 14.7h-4.8v4.8M8 9h8M8 12.5h5"/>',
+    pen:
+      '<path d="M16.2 3.8a2.1 2.1 0 0 1 3 3L8.4 17.6 4 19l1.4-4.4Z" fill="currentColor" fill-opacity="0.14"/>' +
+      '<path d="M16.2 3.8a2.1 2.1 0 0 1 3 3L8.4 17.6 4 19l1.4-4.4Z"/>' +
+      '<path d="m14.2 5.8 3 3"/>',
+    line:
+      '<path d="M6.4 17.6 17.6 6.4"/>' +
+      '<circle cx="5" cy="19" r="2" fill="currentColor" fill-opacity="0.22"/>' +
+      '<circle cx="19" cy="5" r="2" fill="currentColor" fill-opacity="0.22"/>',
+    erase:
+      '<path d="M9.6 19.5 4.2 14.1a2 2 0 0 1 0-2.8l7.3-7.3a2 2 0 0 1 2.8 0l5.4 5.4a2 2 0 0 1 0 2.8l-7.2 7.3Z" fill="currentColor" fill-opacity="0.14"/>' +
+      '<path d="M9.6 19.5 4.2 14.1a2 2 0 0 1 0-2.8l7.3-7.3a2 2 0 0 1 2.8 0l5.4 5.4a2 2 0 0 1 0 2.8l-7.2 7.3Z"/>' +
+      '<path d="m7.5 8 7 7M4.5 19.5h15"/>',
+    highlighter:
+      '<path d="m14.5 3.6 5.4 5.4-8.4 8.4H6.1V12Z" fill="currentColor" fill-opacity="0.16"/>' +
+      '<path d="m14.5 3.6 5.4 5.4-8.4 8.4H6.1V12Z"/>' +
+      '<path d="m12.2 5.9 5.4 5.4M4.5 20.2h15"/>',
+    crayon:
+      '<path d="m9.1 19.2-4.3-4.3 9-10.3 4.3 4.3Z" fill="currentColor" fill-opacity="0.14"/>' +
+      '<path d="m9.1 19.2-4.3-4.3 9-10.3 4.3 4.3Z"/>' +
+      '<path d="m4.8 14.9-1.1 4.6 5.4-.3M12 6.8l4.3 4.3M7.8 11.6l4.3 4.3"/>',
+    hand:
+      '<path d="M8.5 12.2 12 4.5l3.5 7.7M9.7 9.8h4.6"/>' +
+      '<path d="M4.5 17.6c1.9-2.8 3.6-2.8 4.7-.5 1 2.2 2.7 2.2 3.9-.2 1.2-2.4 2.7-2.4 3.7-.3.7 1.5 1.7 1.8 3 .8"/>',
+    handSoft: '<path d="M4.2 14.5c3.4-1.8 6.5-1.8 9.8-.4 2 .8 3.9.7 5.8-.2"/>',
+    handStrong: '<path d="M3.8 15.2c1.4-3.4 3-3.5 4.4-.6 1.4 3 3 3.1 4.4.2 1.4-3 3-3.1 4.4-.2 1.4 2.8 2.8 2.7 4 .2"/>',
+    underline: '<path d="M7.5 4.8v6.8a4.5 4.5 0 0 0 9 0V4.8M5 19.2h14"/>',
+    pencil: '<path d="M16.5 4.2 19.8 7.5 9.2 18.1H5.9v-3.3Z"/><path d="M4.5 20.5h8.2" stroke-dasharray="2 2"/>',
+    wavy: '<path d="M3.5 12.5c2-2.8 4-2.8 6 0s4 2.8 6 0 4-2.8 5.5-.4"/>',
+    font:
+      '<path d="M3.8 18.2 8.2 5.8h1.4l4.4 12.4M5.4 14h7.2"/>' +
+      '<path d="M16.2 11.4c.5-.8 1.4-1.2 2.4-1.2 1.4 0 2.4.8 2.4 2.2v5.8"/>' +
+      '<path d="M21 14.4c-2.6 0-4.2.9-4.2 2.3 0 1.1.9 1.8 2.1 1.8 1.2 0 2.1-.7 2.1-1.8"/>',
+    paper:
+      '<path d="M6 3.5h8.5L18.5 7.5v13H6Z" fill="currentColor" fill-opacity="0.12"/>' +
+      '<path d="M6 3.5h8.5L18.5 7.5v13H6Z"/>' +
+      '<path d="M14.5 3.5v4h4"/><circle cx="12.2" cy="14" r="2.8" fill="currentColor" fill-opacity="0.24"/>',
+    original:
+      '<rect x="3.2" y="4.5" width="17.6" height="15" rx="2.4"/>' +
+      '<path d="M3.8 5h8v14h-8z" fill="currentColor" fill-opacity="0.18" stroke="none"/>' +
+      '<path d="M12 4.5v15M14.8 9h3.2M14.8 12.2h3.2M14.8 15.4h2.2"/>',
+    legend:
+      '<path d="M4.2 12.2V4.8h7.4l8.1 8.1-7.4 7.4Z" fill="currentColor" fill-opacity="0.14"/>' +
+      '<path d="M4.2 12.2V4.8h7.4l8.1 8.1-7.4 7.4Z"/>' +
+      '<circle cx="8" cy="8.6" r="1.4" fill="currentColor" stroke="none"/>',
+    layout:
+      '<rect x="3.2" y="4.5" width="17.6" height="15" rx="2.4"/>' +
+      '<path d="M14.2 4.5v15"/>' +
+      '<rect x="15.8" y="7.5" width="3.2" height="3.2" rx="0.8" fill="currentColor" fill-opacity="0.3" stroke="none"/>' +
+      '<rect x="15.8" y="12.5" width="3.2" height="4" rx="0.8" fill="currentColor" fill-opacity="0.3" stroke="none"/>' +
+      '<path d="M6.2 9h5.4M6.2 12.5h5.4M6.2 16h3.8"/>',
+    settings:
+      '<path d="M4.5 7.5h15M4.5 16.5h15"/>' +
+      '<circle cx="9.2" cy="7.5" r="2.3" fill="var(--card)"/>' +
+      '<circle cx="14.8" cy="16.5" r="2.3" fill="var(--card)"/>',
+    up: '<path d="M12 18V6M7 11l5-5 5 5"/>',
+    down: '<path d="M12 6v12M7 13l5 5 5-5"/>',
+    copy: '<rect x="8" y="8" width="11.5" height="11.5" rx="2"/><path d="M5.5 15.5H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8.5a2 2 0 0 1 2 2v.5"/>',
+    spark:
+      '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" fill="currentColor" fill-opacity="0.16"/>' +
+      '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/>' +
+      '<path d="M18.2 15.5l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8Z"/>',
+    trash: '<path d="M5 7h14M9.5 7V4.8h5V7M7.2 7l.9 12h7.8l.9-12M10.2 10.5v5M13.8 10.5v5"/>',
+    edit: '<path d="M16.2 4.2 19.8 7.8 9.2 18.4l-4.7 1.1 1.1-4.7Z"/>',
+    search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m14.8 14.8 4.7 4.7"/>',
   };
-  function icon(name, size = 19) {
-    return `<svg viewBox="0 0 20 20" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+  function icon(name, size = 20) {
+    return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
   }
 
   /* ------------------------------------------------------ style catalogue -- */
@@ -3787,6 +3832,152 @@
     return readerPrefs.dock;
   }
 
+  const dockMotion = {
+    wired: false,
+    items: [],
+    mouseX: null,
+    raf: 0,
+    lastAt: 0,
+  };
+
+  function dockMetrics() {
+    const w = window.innerWidth || 1280;
+    if (w <= 760) return { base: 32, max: 42, distance: 105 };
+    if (w <= 1120) return { base: 35, max: 48, distance: 120 };
+    return { base: 38, max: 54, distance: 136 };
+  }
+
+  function applyDockButtonSize(item, size) {
+    item.size = size;
+    const rounded = Math.round(size * 10) / 10;
+    item.el.style.width = `${rounded}px`;
+    item.el.style.height = `${rounded}px`;
+    const iconSize = Math.round(size * 0.52 * 10) / 10;
+    if (item.svg) {
+      item.svg.style.width = `${iconSize}px`;
+      item.svg.style.height = `${iconSize}px`;
+    }
+    if (item.dot) {
+      item.dot.style.width = `${iconSize}px`;
+      item.dot.style.height = `${iconSize}px`;
+    }
+  }
+
+  function measureDockRestOffsets() {
+    if (!el.dock || !dockMotion.items.length) return;
+    const { base } = dockMetrics();
+    for (const item of dockMotion.items) {
+      item.el.style.width = `${base}px`;
+      item.el.style.height = `${base}px`;
+    }
+    const dockRect = el.dock.getBoundingClientRect();
+    const dockCenter = dockRect.left + dockRect.width / 2;
+    for (const item of dockMotion.items) {
+      const r = item.el.getBoundingClientRect();
+      item.restOffset = r.left + r.width / 2 - dockCenter;
+      applyDockButtonSize(item, item.size || base);
+    }
+  }
+
+  function tickDockMotion(now) {
+    dockMotion.raf = 0;
+    if (!el.dock || !dockMotion.items.length) return;
+    const dt = Math.min(0.032, Math.max(0.008, ((now || performance.now()) - (dockMotion.lastAt || now)) / 1000));
+    dockMotion.lastAt = now || performance.now();
+    const { base, max, distance } = dockMetrics();
+    const dockRect = el.dock.getBoundingClientRect();
+    const dockCenter = dockRect.left + dockRect.width / 2;
+    const stiffness = 210;
+    const damping = 16;
+    const mass = 0.12;
+    let active = false;
+
+    for (const item of dockMotion.items) {
+      let target = base;
+      if (dockMotion.mouseX !== null && !reduceMotion()) {
+        const restX = dockCenter + item.restOffset;
+        const d = Math.abs(dockMotion.mouseX - restX);
+        if (d < distance) {
+          const falloff = 0.5 * (1 + Math.cos((Math.PI * d) / distance));
+          target = base + (max - base) * falloff;
+        }
+      }
+      const force = -stiffness * (item.size - target) - damping * item.vel;
+      item.vel += (force / mass) * dt;
+      item.size += item.vel * dt;
+      if (item.size < base * 0.88) item.size = base * 0.88;
+      if (Math.abs(item.size - target) > 0.08 || Math.abs(item.vel) > 0.08) {
+        active = true;
+      } else {
+        item.size = target;
+        item.vel = 0;
+      }
+      applyDockButtonSize(item, item.size);
+    }
+
+    if (active) {
+      dockMotion.raf = requestAnimationFrame(tickDockMotion);
+    }
+  }
+
+  function kickDockMotion() {
+    if (!dockMotion.raf && dockMotion.items.length) {
+      dockMotion.lastAt = performance.now();
+      dockMotion.raf = requestAnimationFrame(tickDockMotion);
+    }
+  }
+
+  function setupDockMotion() {
+    if (!el.dock) return;
+    const { base } = dockMetrics();
+    dockMotion.items = Array.from(el.dock.querySelectorAll(".r-dock-btn")).map((btn) => ({
+      el: btn,
+      svg: btn.querySelector("svg"),
+      dot: btn.querySelector(".r-dock-dot"),
+      size: base,
+      vel: 0,
+      restOffset: 0,
+    }));
+    measureDockRestOffsets();
+    if (dockMotion.wired) return;
+    dockMotion.wired = true;
+
+    el.dock.addEventListener("pointermove", (event) => {
+      if (event.pointerType && event.pointerType !== "mouse") return;
+      if (reduceMotion()) return;
+      dockMotion.mouseX = event.clientX;
+      kickDockMotion();
+    });
+    el.dock.addEventListener("pointerleave", () => {
+      dockMotion.mouseX = null;
+      kickDockMotion();
+    });
+    el.dock.addEventListener("pointercancel", () => {
+      dockMotion.mouseX = null;
+      kickDockMotion();
+    });
+    el.dock.addEventListener("pointerdown", (event) => {
+      const btn = event.target.closest(".r-dock-btn");
+      if (!btn || reduceMotion()) return;
+      const item = dockMotion.items.find((entry) => entry.el === btn);
+      if (item) {
+        item.vel -= 150;
+        kickDockMotion();
+      }
+    });
+    window.addEventListener("resize", () => {
+      dockMotion.mouseX = null;
+      measureDockRestOffsets();
+      kickDockMotion();
+    });
+  }
+
+  function setDockButtonTitle(button, title) {
+    button.title = title;
+    const tip = button.querySelector(".r-dock-tip");
+    if (tip) tip.textContent = title;
+  }
+
   function renderDock() {
     if (!el.dock) return;
     const prefs = dockState();
@@ -3819,9 +4010,15 @@
       } else {
         button.innerHTML = icon(item.icon);
       }
+      const tip = document.createElement("span");
+      tip.className = "r-dock-tip";
+      tip.setAttribute("aria-hidden", "true");
+      tip.textContent = title;
+      button.append(tip);
       fragment.append(button);
     }
     el.dock.replaceChildren(fragment);
+    setupDockMotion();
     refreshDock();
   }
 
@@ -3871,7 +4068,7 @@
       button.setAttribute("aria-pressed", String(on));
       if (button.dataset.style === "hand") {
         /* The entry is called 手绘下划线; only the tooltip names the preset. */
-        button.title = handLabel;
+        setDockButtonTitle(button, handLabel);
         button.setAttribute("aria-label", "手绘下划线");
       }
     }
@@ -3881,7 +4078,7 @@
       button.setAttribute("aria-pressed", String(on));
       if (button.dataset.style === "hand") {
         /* The entry is called 手绘下划线; only the tooltip names the preset. */
-        button.title = handLabel;
+        setDockButtonTitle(button, handLabel);
         button.setAttribute("aria-label", "手绘下划线");
       }
     }
@@ -3902,7 +4099,7 @@
     if (original) {
       original.setAttribute("aria-pressed", String(originalVisible));
       const title = originalVisible ? "隐藏左侧原文（适用于左右对照 PDF）" : "显示左侧原文";
-      original.title = title;
+      setDockButtonTitle(original, title);
       original.setAttribute("aria-label", title);
     }
     const layout = el.dock.querySelector('[data-action="layout"]');
@@ -3912,7 +4109,7 @@
     }
     const fontName = control("text-font").value || "sans-serif";
     const fontBtn = el.dock.querySelector('[data-action="font"]');
-    if (fontBtn) fontBtn.title = `字体与字号 · ${fontLabel(fontName)}`;
+    if (fontBtn) setDockButtonTitle(fontBtn, `字体与字号 · ${fontLabel(fontName)}`);
   }
 
   function setHighlightStyle(style) {

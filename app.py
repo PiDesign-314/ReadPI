@@ -51,6 +51,7 @@ from core import (  # noqa: E402
     pdfexport,
     pdfinfo,
     presets,
+    pricing_sync,
     progress,
     providers,
     runner,
@@ -65,7 +66,7 @@ from core.languages import LANGUAGES  # noqa: E402
 
 WEB_DIR = BASE_DIR / "web"
 
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.9.4"
 # The reader checks these before trusting the server with the newer annotation
 # types; a stale process keeps an old API alive and silently drops them.  The
 # Zotero add-on uses "zotero" (plus the optional features) to tell a capable
@@ -674,8 +675,34 @@ def bootstrap():
 @app.post("/api/settings")
 def save_settings():
     payload = request.get_json(silent=True) or {}
+    if "price_mode" in payload:
+        payload["price_mode"] = "manual" if payload["price_mode"] == "manual" else "auto"
     saved = config.save_public(payload)
     return _json({"settings": saved})
+
+
+@app.get("/api/pricing")
+def get_pricing():
+    """Best available price for the settings panel, plus sync status."""
+    provider = (request.args.get("provider") or "").strip()
+    model = (request.args.get("model") or "").strip()
+    return _json(pricing_sync.describe(provider, model))
+
+
+@app.post("/api/pricing/refresh")
+def refresh_pricing():
+    """Fetch the source(s) that can answer this provider, then return the price.
+
+    A DeepSeek refresh only touches the official docs page; the larger catalog
+    is fetched only for providers that need it.  The background job still does
+    a full refresh twice a day.
+    """
+    payload = request.get_json(silent=True) or {}
+    provider = (payload.get("provider") or request.args.get("provider") or "").strip()
+    model = (payload.get("model") or request.args.get("model") or "").strip()
+    sources = pricing_sync.sources_for_provider(provider) if provider else None
+    pricing_sync.refresh(force=True, providers=sources)
+    return _json(pricing_sync.describe(provider, model))
 
 
 # --------------------------------------------------------------------------- #
@@ -880,6 +907,7 @@ def _normalize_job_payload(payload: dict) -> tuple[dict, list[str]]:
         "price_input": payload.get("price_input") or "",
         "price_output": payload.get("price_output") or "",
         "price_currency": payload.get("price_currency") or "",
+        "price_mode": "manual" if payload.get("price_mode") == "manual" else "auto",
         "skip_scanned": bool(payload.get("skip_scanned", False)),
         "ocr_workaround": bool(payload.get("ocr_workaround", False)),
         "compat_first": bool(payload.get("compat_first", False)),
@@ -1962,6 +1990,9 @@ def main() -> None:
                 return
 
     config.ensure_dirs()
+    # Load the cached official-price table and refresh it twice a day.  This
+    # must never block startup: the last good prices are used immediately.
+    pricing_sync.start_background()
     port = _free_port(port)
     url = f"http://127.0.0.1:{port}/"
     # The Zotero add-on discovers this file to start the app when it is closed;

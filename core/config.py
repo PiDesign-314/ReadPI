@@ -154,6 +154,9 @@ DEFAULTS: dict = {
     "price_input": "",
     "price_output": "",
     "price_currency": "",
+    # "auto" uses the periodically synced official price table; "manual" is
+    # the explicit escape hatch for private gateways and unlisted models.
+    "price_mode": "auto",
     "skip_scanned": False,
     "ocr_workaround": False,
     # Long/rich-text-heavy papers sometimes produce large blank translated

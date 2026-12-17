@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+from difflib import SequenceMatcher
 
 try:  # normal package import (``from core import translate_qa``)
     from . import pdfqa
@@ -94,6 +95,32 @@ _GUARD_RECOVERED_LAYOUT = {"FORCED", "RECOVERED"}
 _MISSING_BLANK_REASON = "页面几乎空白"
 _MISSING_BLOCK_REASON = "页面区域无文字"
 _MISSING_DUAL_REASON = "右半页译文缺失"
+
+#: Target languages written with CJK characters: a finished translation into one
+#: of these always contains CJK text, whatever the source language was.
+_CJK_TARGETS = {"zh", "zh-cn", "zh-tw", "zh-hans", "zh-hant", "zh-hk", "ja", "ko"}
+
+#: Floor for "this PDF contains a translation at all" when the target is CJK.
+#: A real Chinese translation of an English paper is nearly all CJK; this share
+#: is far below any healthy result and only fires when nothing was translated.
+CJK_MIN_SHARE = 0.004
+CJK_MIN_CHARS = 20
+
+#: For targets that share the source script, the output is the original text when
+#: it reproduces the source this closely (BabelDOC keeps the source when every
+#: model call failed, so the "translation" is byte-identical after normalisation).
+SAME_TEXT_RATIO = 0.95
+
+#: Characters of document text compared by the language check (cheap + enough).
+_LANGUAGE_TEXT_LIMIT = 400_000
+
+#: Sample size used for the similarity fallback (keeps SequenceMatcher fast).
+_SIMILARITY_SAMPLE = 4000
+
+_MISSING_TRANSLATION_WARNING = (
+    "译文未生成：结果 PDF 仍是原文，模型的每次调用都失败了。"
+    "请检查网络连接与 API Key，然后重新翻译。"
+)
 
 
 # --- small helpers ----------------------------------------------------------
@@ -697,6 +724,109 @@ def _check_dual(source, output, allowed: set[int] | None) -> dict:
     return result
 
 
+# --- did any translation actually happen? -----------------------------------
+# BabelDOC exits 0 when every paragraph's model call failed: it silently keeps
+# the source text, so the "译文" is a re-typeset copy of the original.  The
+# per-paragraph guard cannot see this (a kept-original paragraph is rendered
+# normally and reaches the page), and the layout checks above only look for
+# *lost* text, so a completely untranslated PDF used to pass as a success.
+
+
+def _target_is_cjk(lang_out: object) -> bool:
+    return str(lang_out or "").strip().lower().replace("_", "-") in _CJK_TARGETS
+
+
+def _cjk_count(text: str) -> int:
+    """Count Han / kana / Hangul characters without pulling in ``re``."""
+    total = 0
+    for char in text or "":
+        code = ord(char)
+        if (
+            0x3400 <= code <= 0x9FFF        # Han (incl. extension A)
+            or 0xF900 <= code <= 0xFAFF     # CJK compatibility ideographs
+            or 0x3040 <= code <= 0x30FF     # hiragana + katakana
+            or 0xAC00 <= code <= 0xD7AF     # Hangul syllables
+        ):
+            total += 1
+    return total
+
+
+def _document_text(document, allowed: set[int] | None = None) -> str:
+    """Visible text of a PDF, capped so the check stays cheap on huge papers."""
+    if document is None:
+        return ""
+    parts: list[str] = []
+    size = 0
+    try:
+        for index, page in enumerate(document, 1):
+            if index > MAX_PAGES:
+                break
+            if not _page_allowed(index, allowed):
+                continue
+            text = _page_text(page)
+            parts.append(text)
+            size += len(text)
+            if size >= _LANGUAGE_TEXT_LIMIT:
+                break
+    except Exception:  # pragma: no cover - defensive, QA must never raise
+        return ""
+    return "\n".join(parts)[:_LANGUAGE_TEXT_LIMIT]
+
+
+def _looks_like_source(source_text: str, output_text: str) -> bool:
+    """True when *output_text* reproduces *source_text* (nothing was translated)."""
+    left = " ".join((source_text or "").split())
+    right = " ".join((output_text or "").split())
+    if len(left) < 40 or not right:
+        return False
+    if left == right:
+        return True
+    if abs(len(left) - len(right)) > max(40, len(left) * 0.1):
+        return False
+    step = max(1, len(left) // _SIMILARITY_SAMPLE)
+    try:
+        ratio = SequenceMatcher(None, left[::step], right[::step]).ratio()
+    except Exception:  # pragma: no cover - defensive
+        return False
+    return ratio >= SAME_TEXT_RATIO
+
+
+def _check_language(
+    source, output, lang_out: object, allowed: set[int] | None
+) -> dict:
+    """Decide whether *output* carries a translation at all.
+
+    Returns ``{"checked", "translation_missing", "reason"}``.  ``checked`` is
+    False when the inputs are too small to judge, so a one-line document is
+    never reported as a failure.
+    """
+    result = {"checked": False, "translation_missing": False, "reason": ""}
+    if not str(lang_out or "").strip():
+        # No target language was supplied, so there is nothing to judge the
+        # output against.  (An English source rendered unchanged is not proof
+        # of a failed translation when the target may be English itself.)
+        return result
+    output_text = _document_text(output, allowed)
+    if len("".join(output_text.split())) < 40:
+        return result
+    if _target_is_cjk(lang_out):
+        result["checked"] = True
+        cjk = _cjk_count(output_text)
+        floor = max(CJK_MIN_CHARS, int(len(output_text) * CJK_MIN_SHARE))
+        if cjk < floor:
+            result["translation_missing"] = True
+            result["reason"] = f"目标语言为中文，但结果中只有 {cjk} 个中日韩字符"
+        return result
+    source_text = _document_text(source, allowed)
+    if len(" ".join(source_text.split())) < 40:
+        return result
+    result["checked"] = True
+    if _looks_like_source(source_text, output_text):
+        result["translation_missing"] = True
+        result["reason"] = "结果与原文一致，模型没有翻译"
+    return result
+
+
 # --- report / warnings ------------------------------------------------------
 
 
@@ -712,6 +842,9 @@ def _base_report() -> dict:
         "missing": [],
         "untranslated": [],
         "blank_pages": [],
+        "translation_missing": False,
+        "translation_missing_reason": "",
+        "lang_out": "",
         "warnings": [],
         "guard": {"used": False, "counts": {}},
     }
@@ -868,7 +1001,14 @@ def _build_summary(report: dict) -> list[str]:
 # --- public API -------------------------------------------------------------
 
 
-def verify(source_pdf, output_pdf, kind, guard_status=None, page_filter=None) -> dict:
+def verify(
+    source_pdf,
+    output_pdf,
+    kind,
+    guard_status=None,
+    page_filter=None,
+    lang_out="",
+) -> dict:
     """Verify that every source paragraph reached the translated PDF.
 
     Parameters
@@ -885,6 +1025,11 @@ def verify(source_pdf, output_pdf, kind, guard_status=None, page_filter=None) ->
     page_filter:
         Optional 1-based page subset (int, ``"1-3,5"``, or iterable of ints /
         ``(start, end)`` ranges).  Only these pages are counted and checked.
+    lang_out:
+        Target language (``zh``/``en``/...).  When it is known the report also
+        answers "does this PDF contain a translation at all?", which is the
+        only way to catch a run whose model calls all failed: BabelDOC keeps
+        the source text and still exits 0.
 
     Returns
     -------
@@ -892,21 +1037,26 @@ def verify(source_pdf, output_pdf, kind, guard_status=None, page_filter=None) ->
         ``{"ok", "checked", "source_pages", "output_pages",
         "expected_paragraphs", "translated_paragraphs",
         "untranslated_paragraphs", "missing", "untranslated", "blank_pages",
-        "warnings", "guard"}``.
+        "translation_missing", "lang_out", "warnings", "guard"}``.
 
-    ``ok`` is True only when the check ran and no paragraph was lost;
-    paragraphs kept in the original language are reported but are not losses.
-    Never raises: on any failure the result has ``checked=False`` and a short
-    Chinese warning.
+    ``ok`` is True only when the check ran, no paragraph was lost and the
+    output is actually in the target language.  Paragraphs kept in the original
+    language are reported but are not losses.  Never raises: on any failure the
+    result has ``checked=False`` and a short Chinese warning.
     """
     try:
-        return _verify(source_pdf, output_pdf, kind, guard_status, page_filter)
+        return _verify(
+            source_pdf, output_pdf, kind, guard_status, page_filter, lang_out
+        )
     except Exception as exc:  # QA must never break a translation job
         return _unchecked(f"译文完整性校验未能执行：{exc}")
 
 
-def _verify(source_pdf, output_pdf, kind, guard_status, page_filter) -> dict:
+def _verify(
+    source_pdf, output_pdf, kind, guard_status, page_filter, lang_out=""
+) -> dict:
     report = _base_report()
+    report["lang_out"] = str(lang_out or "")
     if pymupdf is None:
         report["warnings"] = [_clip("译文完整性校验未能执行：缺少 PyMuPDF。")]
         return report
@@ -1004,8 +1154,18 @@ def _verify(source_pdf, output_pdf, kind, guard_status, page_filter) -> dict:
         report["translated_paragraphs"] = int(translated)
         report["untranslated_paragraphs"] = int(untranslated_count)
         report["checked"] = True
-        report["ok"] = not missing
-        report["warnings"] = _build_warnings(missing, untranslated, blank_pages)
+
+        # "No paragraph was lost" is not the same as "the document was
+        # translated": BabelDOC keeps the source text when every model call
+        # failed, and that copy still passes every layout check above.
+        language = _check_language(source, output, lang_out, allowed)
+        report["translation_missing"] = bool(language["translation_missing"])
+        report["translation_missing_reason"] = str(language["reason"] or "")
+        report["ok"] = not missing and not report["translation_missing"]
+        warnings = _build_warnings(missing, untranslated, blank_pages)
+        if report["translation_missing"]:
+            warnings.insert(0, _clip(_MISSING_TRANSLATION_WARNING))
+        report["warnings"] = warnings
         return report
     finally:
         pdfqa._close(source)

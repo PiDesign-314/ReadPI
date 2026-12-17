@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import babelcache, pdfqa, pricing
+from . import babelcache, pdf_overlay_fix, pdfqa, pricing
 
 try:  # translation completeness verification (paragraph level)
     from . import translate_qa
@@ -612,6 +612,7 @@ class Job:
             if len(new_lines) > log_limit:
                 new_lines = new_lines[-log_limit:]
             usage = self.total_usage()
+            manual_prices = self.config.get("price_mode") == "manual"
             cost = pricing.estimate(
                 usage,
                 self.config.get("model", ""),
@@ -620,7 +621,9 @@ class Job:
                     "input": self.config.get("price_input"),
                     "output": self.config.get("price_output"),
                     "currency": self.config.get("price_currency"),
-                },
+                }
+                if manual_prices
+                else {},
             )
             return {
                 "id": self.id,
@@ -824,7 +827,9 @@ def new_artifacts(
     return found
 
 
-def _verify_artifact(artifact: dict, guard_status: dict | None) -> dict:
+def _verify_artifact(
+    artifact: dict, guard_status: dict | None, lang_out: str = ""
+) -> dict:
     if translate_qa is None:
         return {"ok": True, "checked": False, "missing": [], "warnings": []}
     return translate_qa.verify(
@@ -832,6 +837,7 @@ def _verify_artifact(artifact: dict, guard_status: dict | None) -> dict:
         artifact["path"],
         artifact["kind"],
         guard_status=guard_status,
+        lang_out=lang_out,
     )
 
 
@@ -908,6 +914,22 @@ def _spawn_babeldoc(
     return code, status_path
 
 
+def _fix_overlay_artifacts(job: "Job", artifacts: list[dict]) -> None:
+    """Remove full-page scan backgrounds that would show through translations."""
+    for artifact in artifacts:
+        try:
+            changed = pdf_overlay_fix.fix_overlay(
+                artifact["path"], job.config.get("lang_out") or "zh"
+            )
+            if changed:
+                job.add_log(
+                    f"[studio] 已修复扫描版背景叠字：{artifact.get('name') or artifact['path'].name}"
+                    f"（{changed} 页）"
+                )
+        except Exception as exc:  # a repair failure must not fail the job
+            job.add_log(f"[studio] 扫描版背景修复跳过：{exc}")
+
+
 def _check_run(
     job: "Job",
     run: dict,
@@ -932,13 +954,25 @@ def _check_run(
     if not artifacts:
         return reports
 
+    _fix_overlay_artifacts(job, artifacts)
+
     single_file = len(run["files"]) == 1
     status = _read_json(status_path) if single_file else None
     for artifact in artifacts:
-        report = _verify_artifact(artifact, status)
+        report = _verify_artifact(artifact, status, lang_out)
         reports[_artifact_key(artifact["paper_stem"], artifact["kind"])] = report
         for line in (translate_qa.summarize(report) if translate_qa else []):
             job.add_log(f"[studio] {line}")
+
+    # Every model call failed and BabelDOC kept the source text.  Re-running the
+    # same configuration cannot help (the run produced no translation at all),
+    # so report it instead of retrying.
+    if any(report.get("translation_missing") for report in reports.values()):
+        job.add_log(
+            "[studio] 译文中没有目标语言文字：模型调用全部失败，"
+            "本次结果只是原文的副本。请检查网络与 API Key 后重试。"
+        )
+        return reports
 
     lost = [r for r in reports.values() if r.get("missing")]
     retries_done = int(run.get("compat_retries") or 0)
@@ -963,10 +997,11 @@ def _check_run(
             return reports
         retry_status = _read_json(retry_status_path) if single_file else None
         retry_artifacts = new_artifacts(retry_dir, {}, run["files"], lang_out)
+        _fix_overlay_artifacts(job, retry_artifacts)
         improved = False
         for retry_artifact in retry_artifacts:
             key = _artifact_key(retry_artifact["paper_stem"], retry_artifact["kind"])
-            candidate = _verify_artifact(retry_artifact, retry_status)
+            candidate = _verify_artifact(retry_artifact, retry_status, lang_out)
             current = reports.get(key)
             if current is None or _report_better(candidate, current):
                 target = output_dir / retry_artifact["path"].name
@@ -1079,6 +1114,7 @@ def collect_results(
             "blank_pages": blank_pages,
             "warning": warning[:300],
             "incomplete": bool(report.get("missing")),
+            "translation_missing": bool(report.get("translation_missing")),
         }
         if report:
             payload["qc"] = _trim_report(report)
@@ -1104,6 +1140,7 @@ def _job_quality(results: list[dict]) -> dict:
 
     missing = untranslated = 0
     checked = False
+    translation_missing = False
     pages: set[int] = set()
     warnings: list[str] = []
     for reports in groups.values():
@@ -1116,6 +1153,8 @@ def _job_quality(results: list[dict]) -> dict:
         )
         if report.get("checked"):
             checked = True
+        if report.get("translation_missing"):
+            translation_missing = True
         missing += int(
             report.get("missing_total", len(report.get("missing") or []))
         )
@@ -1129,9 +1168,10 @@ def _job_quality(results: list[dict]) -> dict:
     pages.discard(0)
     return {
         "checked": checked,
-        "ok": checked and missing == 0,
+        "ok": checked and missing == 0 and not translation_missing,
         "missing": missing,
         "untranslated": untranslated,
+        "translation_missing": translation_missing,
         "pages": sorted(pages),
         "warnings": list(dict.fromkeys(warnings))[:12],
     }
@@ -1291,6 +1331,19 @@ class JobManager:
             job.quality = _job_quality(job.results)
             for line in job.quality.get("warnings") or []:
                 job.add_log(f"[studio] {line}")
+            if job.quality.get("translation_missing"):
+                # BabelDOC exits 0 even when every paragraph fell back to the
+                # source text, so without this check the UI reported a
+                # successful translation and handed the user an English PDF.
+                job.status = "failed"
+                job.error = (
+                    "译文未生成：模型没有返回任何译文，本次结果仍是原文。"
+                    "请检查网络连接与 API Key，然后重新翻译。"
+                )
+                job.stage = "翻译失败"
+                job.add_log(f"[studio] {job.error}")
+                job.finished_at = time.time()
+                return
             job.status = "succeeded"
             job.add_log("[studio] 翻译完成")
             job.stage = "完成"

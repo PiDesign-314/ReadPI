@@ -269,7 +269,7 @@ def test_check_run_retries_in_compat_mode_and_keeps_better_output(workdir, monke
         assert retry_pdf.exists()
         return 0, (Path(directory) / "guard.json")
 
-    def fake_verify(candidate, status):
+    def fake_verify(candidate, status, lang_out=""):
         verify_calls.append({"path": Path(candidate["path"]), "status": status})
         text = pdf_text(candidate["path"])
         if "BETTER" in text:
@@ -323,7 +323,9 @@ def test_check_run_does_not_retry_clean_run(workdir, monkeypatch):
         "new_artifacts",
         lambda directory, before, files, lang: [artifact(Path(directory), source=str(source_pdf))],
     )
-    monkeypatch.setattr(runner, "_verify_artifact", lambda candidate, status: report())
+    monkeypatch.setattr(
+        runner, "_verify_artifact", lambda candidate, status, lang_out="": report()
+    )
     monkeypatch.setattr(
         runner,
         "_spawn_babeldoc",
@@ -358,7 +360,7 @@ def test_check_run_survives_missing_and_malformed_guard_status(workdir, monkeypa
     )
     seen_status: list = []
 
-    def fake_verify(candidate, status):
+    def fake_verify(candidate, status, lang_out=""):
         seen_status.append(status)
         return report()
 

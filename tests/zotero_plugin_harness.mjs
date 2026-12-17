@@ -1014,7 +1014,7 @@ function test(name, fn) {
 
 test("manifest includes the mandatory update manifest for Zotero 10", () => {
 	assert.equal(MANIFEST.manifest_version, 2);
-	assert.equal(MANIFEST.version, "1.0.6");
+	assert.equal(MANIFEST.version, "1.0.7");
 	assert.equal(MANIFEST.applications.zotero.id, PLUGIN_ID);
 	assert.equal(MANIFEST.applications.zotero.strict_min_version, "7.0");
 	assert.equal(MANIFEST.applications.zotero.strict_max_version, "10.*");

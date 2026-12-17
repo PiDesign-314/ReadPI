@@ -18,10 +18,14 @@
     saveTimer: null,
     stage: "entry",
     stageTimer: null,
-    firstRun: false,
+    pricing: null,
+    priceTimer: null,
+    priceSeq: 0,
+    priceRetryKey: "",
   };
 
   const el = {
+    brandHome: $("#brand-home"),
     btnTheme: $("#btn-theme"),
     stageEntry: $("#stage-entry"),
     stageWork: $("#stage-work"),
@@ -50,6 +54,12 @@
     priceInput: $("#price-input"),
     priceOutput: $("#price-output"),
     priceCurrency: $("#price-currency"),
+    priceManualEnabled: $("#price-manual-enabled"),
+    priceManual: $("#price-manual"),
+    priceDetail: $("#price-detail"),
+    priceMeta: $("#price-meta"),
+    priceBadge: $("#price-badge"),
+    btnPriceRefresh: $("#btn-price-refresh"),
     usageLine: $("#usage-line"),
     outputDir: $("#output-dir"),
     btnOutput: $("#btn-output"),
@@ -315,7 +325,6 @@
   const STAGE_OUT_MS = 190;
   const ENTRANCE_MS = 1100;
   let entranceTimer = null;
-  let firstRunFocusTimer = null;
 
   function showStage(next, options = {}) {
     if (state.stage === next && !options.force) return;
@@ -354,22 +363,42 @@
     showStage(state.files.length ? "work" : "entry");
   }
 
+  /* 顶栏品牌即首页入口：清掉当前选择并回到上传页。翻译进行中时保留
+     工作区，避免把正在看的进度藏起来。 */
+  function goHome() {
+    if (state.running) {
+      toast("翻译进行中，请等待完成或先取消任务", "bad");
+      return;
+    }
+    state.files = [];
+    state.jobId = null;
+    state.cursor = 0;
+    clearTimeout(state.timer);
+    state.timer = null;
+    el.progressBlock.hidden = true;
+    el.resultCard.hidden = true;
+    el.usageLine.hidden = true;
+    el.log.hidden = true;
+    el.log.textContent = "";
+    el.btnLog.setAttribute("aria-expanded", "false");
+    renderFiles();
+    refreshSummary();
+    syncStage();
+    persistFiles();
+    if (location.search || location.hash) {
+      history.replaceState(null, "", "/");
+    }
+  }
+
   function openAdvanced() {
     el.advanced.hidden = false;
     el.btnAdvanced.setAttribute("aria-expanded", "true");
   }
 
-  /* First run: the API key cannot be filled in before a file exists, so the
-     advanced panel opens right after the first upload instead of on boot. */
+  /* 模型、API 地址与 Key 现在都在设置面板的首屏分组里，第一次上传后
+     无需再预先展开「高级设置」；#advanced 深链仍然可用。 */
   function afterWorkReveal() {
-    if (state.firstRun || location.hash === "#advanced") {
-      openAdvanced();
-      if (state.firstRun) {
-        clearTimeout(firstRunFocusTimer);
-        firstRunFocusTimer = setTimeout(() => el.apiKey.focus(), 300);
-      }
-      state.firstRun = false;
-    }
+    if (location.hash === "#advanced") openAdvanced();
   }
 
   /* ------------------------------------------------------------- render -- */
@@ -766,6 +795,142 @@
     el.enginePill.setAttribute("aria-label", el.engineText.textContent);
   }
 
+  /* -------------------------------------------------------------- pricing --
+   * The settings sheet shows the synced official price and only reveals the
+   * manual inputs when the user explicitly opts in.  A provider/model switch
+   * refreshes the quote after a short debounce. */
+  function formatPriceValue(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "—";
+    if (number === 0) return "0";
+    const digits = number < 0.01 ? 4 : number < 1 ? 3 : 2;
+    return number.toFixed(digits).replace(/\.?0+$/, "");
+  }
+
+  function formatPriceStamp(value) {
+    const date = new Date(value);
+    if (!value || Number.isNaN(date.getTime())) return "";
+    const pad = (part) => String(part).padStart(2, "0");
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function setPriceBadge(label, stateName) {
+    if (!el.priceBadge) return;
+    el.priceBadge.textContent = label;
+    el.priceBadge.dataset.state = stateName;
+  }
+
+  function renderPrice(data) {
+    const price = data && data.price;
+    if (!price) {
+      setPriceBadge("未知", "unknown");
+      el.priceDetail.textContent = "未匹配到该模型的价格";
+      el.priceMeta.textContent = "可稍后刷新，或开启手动覆盖";
+      return;
+    }
+    const symbol = price.symbol || "";
+    if (price.source === "free") {
+      el.priceDetail.textContent = "免费接口，不产生模型费用";
+    } else {
+      const parts = [
+        `输入 ${symbol}${formatPriceValue(price.input)}`,
+        `输出 ${symbol}${formatPriceValue(price.output)}`,
+      ];
+      if (Number(price.cached) > 0) {
+        parts.push(`缓存命中 ${symbol}${formatPriceValue(price.cached)}`);
+      }
+      el.priceDetail.textContent = `${parts.join(" · ")} · 每百万 tokens`;
+    }
+    const meta = [];
+    if (price.source_label) meta.push(price.source_label);
+    if (price.updated_at) meta.push(`${formatPriceStamp(price.updated_at)} 更新`);
+    if (price.stale) meta.push("缓存价");
+    if (price.note) meta.push(price.note);
+    el.priceMeta.textContent = meta.join(" · ");
+
+    const badge = {
+      official: ["官网", "official"],
+      official_api: ["官网", "official"],
+      catalog: ["自动", "catalog"],
+      table: ["内置", "table"],
+      free: ["免费", "free"],
+    }[price.source] || ["未知", "unknown"];
+    if (price.stale && price.source !== "table") {
+      badge[0] = "缓存";
+      badge[1] = "stale";
+    }
+    setPriceBadge(badge[0], badge[1]);
+  }
+
+  function syncManualPrice() {
+    if (!el.priceManual || !el.priceManualEnabled) return;
+    const manual = el.priceManualEnabled.checked;
+    el.priceManual.hidden = !manual;
+    const price = state.pricing && state.pricing.price;
+    if (!manual || !price) return;
+    if (!el.priceInput.value) el.priceInput.value = price.input;
+    if (!el.priceOutput.value) el.priceOutput.value = price.output;
+    if (!el.priceCurrency.value && price.currency) el.priceCurrency.value = price.currency;
+  }
+
+  async function loadPrice(refresh = false) {
+    if (!el.provider || !el.priceDetail) return;
+    const provider = el.provider.value;
+    const model = (el.model.value || "").trim();
+    if (!provider || !model) {
+      setPriceBadge("待定", "loading");
+      el.priceDetail.textContent = "选择模型后自动获取官网价格";
+      el.priceMeta.textContent = "";
+      return;
+    }
+    const seq = ++state.priceSeq;
+    setPriceBadge(refresh ? "同步中" : "读取中", "loading");
+    el.priceDetail.textContent = refresh ? "正在从官网获取最新价格…" : "正在读取官网价格…";
+    el.priceMeta.textContent = "";
+    try {
+      const data = refresh
+        ? await api("/api/pricing/refresh", {
+            method: "POST",
+            body: { provider, model },
+          })
+        : await api(
+            `/api/pricing?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`
+          );
+      if (seq !== state.priceSeq) return;
+      state.pricing = data;
+      renderPrice(data);
+      syncManualPrice();
+      /* On a cold start the background sync may still be running; retry shortly
+         after so a transient "built-in price" becomes the official quote
+         without the user pressing anything. */
+      if (data && data.price && data.price.source === "table") {
+        const key = `${provider}|${model}`;
+        const stillSyncing = Boolean(data.status && data.status.refreshing);
+        if (state.priceRetryKey !== key || stillSyncing) {
+          state.priceRetryKey = key;
+          clearTimeout(state.priceTimer);
+          state.priceTimer = setTimeout(() => {
+            loadPrice();
+          }, 6000);
+        }
+      }
+    } catch (error) {
+      if (seq !== state.priceSeq) return;
+      state.pricing = null;
+      setPriceBadge("失败", "error");
+      el.priceDetail.textContent = "价格获取失败";
+      el.priceMeta.textContent = "可稍后重试，或开启手动覆盖";
+    }
+  }
+
+  function queuePriceRefresh(delay = 250) {
+    clearTimeout(state.priceTimer);
+    state.priceRetryKey = "";
+    state.priceTimer = setTimeout(() => {
+      loadPrice();
+    }, delay);
+  }
+
   /* ------------------------------------------------------------ settings -- */
   function applySettings(settings) {
     const providerId = settings.active_provider || "zhipu";
@@ -788,6 +953,8 @@
     el.priceInput.value = settings.price_input || "";
     el.priceOutput.value = settings.price_output || "";
     el.priceCurrency.value = settings.price_currency || "";
+    el.priceManualEnabled.checked = settings.price_mode === "manual";
+    syncManualPrice();
     el.outputDir.value = settings.output_dir || "";
     el.watermark.value = settings.watermark || "no_watermark";
     el.qps.value = settings.qps || 4;
@@ -811,6 +978,7 @@
     el.glossary.value = ids.length ? ids[0] : "";
     renderPageModeOptions();
     updateSettingsSummary();
+    loadPrice();
   }
 
   function collectSettings() {
@@ -841,6 +1009,7 @@
       price_input: el.priceInput.value.trim(),
       price_output: el.priceOutput.value.trim(),
       price_currency: el.priceCurrency.value,
+      price_mode: el.priceManualEnabled.checked ? "manual" : "auto",
       output_dir: el.outputDir.value.trim(),
       watermark: el.watermark.value,
       open_when_done: el.openWhenDone.checked,
@@ -915,11 +1084,10 @@
     el.quickKey.setAttribute("aria-label", `API Key：${status.label}，点击打开设置`);
   }
 
-  /* Jump straight to the key field: open the existing sheet, reveal the
-     advanced section and focus #api-key (autosave picks the edit up). */
+  /* Jump straight to the key field: open the existing sheet and focus
+     #api-key (it now lives next to the model field; autosave picks the edit up). */
   function openKeySettings() {
     openSettingsSheet();
-    openAdvanced();
     el.apiKey.focus();
   }
 
@@ -1031,6 +1199,7 @@
     updateSettingsSummary();
     refreshModelCombos();
     scheduleSave();
+    queuePriceRefresh(0);
   }
 
   /* --------------------------------------------------------------- files -- */
@@ -1130,10 +1299,7 @@
     /* Replace the restored session selection: the handed-over PDF wins. */
     state.files = files;
     /* The file was already chosen elsewhere, so reveal the work stage without
-       the entry fade and keep the focus on 开始翻译 (this also skips the
-       first-run API-key autofocus, which would otherwise steal it). */
-    state.firstRun = false;
-    clearTimeout(firstRunFocusTimer);
+       the entry fade and keep the focus on 开始翻译. */
     showStage("work", { animate: false, force: true });
     renderFiles();
     refreshSummary();
@@ -1403,11 +1569,20 @@
       html += ` · <span class="muted">其中术语提取 ${formatTokens(termTokens)}</span>`;
     }
     if (money) {
-      const source = job.cost.source === "override" ? "自定义单价" : "参考价";
+      const labels = {
+        official: "官网同步价",
+        official_api: "官网同步价",
+        catalog: "官方目录价",
+        table: "内置参考价",
+        override: "手动单价",
+        free: "免费",
+      };
+      let source = labels[job.cost.source] || "参考价";
+      if (job.cost.stale) source += " · 缓存";
       html += ` · 预计花费 <span class="amount">${money}</span>` +
         ` <span class="muted">（${source}）</span>`;
     } else if (usage.total_tokens) {
-      html += ' · <span class="muted">该模型未内置价格，可在高级设置填写单价</span>';
+      html += ' · <span class="muted">该模型未匹配到价格，可在设置中开启手动覆盖</span>';
     }
     el.usageLine.innerHTML = html;
     el.usageLine.hidden = false;
@@ -1536,7 +1711,6 @@
     }
     if (!el.model.value.trim()) {
       toast("请填写模型名称", "bad");
-      el.advanced.hidden = false;
       return;
     }
     const storedKey = Boolean(((state.providers || {})[el.provider.value] || {}).api_key_set);
@@ -1546,8 +1720,6 @@
       !["google_free", "ollama"].includes(el.provider.value)
     ) {
       toast("请填写 API Key", "bad");
-      el.advanced.hidden = false;
-      el.apiKey.focus();
       return;
     }
 
@@ -1593,7 +1765,28 @@
   }
 
   async function resumeJobFromUrl() {
-    const jobId = new URLSearchParams(location.search).get("job");
+    const params = new URLSearchParams(location.search);
+    let jobId = params.get("job");
+    if (!jobId && !params.has("prepare") && !params.has("file")) {
+      try {
+        const current = await api("/api/jobs/current");
+        const active = current && current.job;
+        if (
+          active &&
+          active.id &&
+          !["succeeded", "failed", "cancelled"].includes(active.status)
+        ) {
+          jobId = active.id;
+          history.replaceState(
+            null,
+            "",
+            `/?job=${encodeURIComponent(jobId)}${location.hash}`
+          );
+        }
+      } catch {
+        /* ignore background probe error on boot */
+      }
+    }
     if (!jobId) return;
     try {
       const job = await api(`/api/jobs/${encodeURIComponent(jobId)}?cursor=0`);
@@ -1602,7 +1795,6 @@
         localStorage.setItem("readpi-active-job", jobId);
       }
       state.cursor = job.cursor;
-      state.firstRun = false;
       el.log.textContent = "";
       showStage("work", { animate: false });
       applyJob(job);
@@ -1823,6 +2015,16 @@
 
   /* --------------------------------------------------------------- events -- */
   function bindEvents() {
+    if (el.brandHome) {
+      el.brandHome.addEventListener("click", (event) => {
+        // Keep modifier/middle clicks as normal link behaviour (new tab etc.).
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+          return;
+        }
+        event.preventDefault();
+        goHome();
+      });
+    }
     el.btnTheme.addEventListener("click", cycleTheme);
     bindModelCombos();
     bindHelpTips();
@@ -1859,6 +2061,7 @@
     el.quickModel.addEventListener("input", () => {
       el.model.value = el.quickModel.value;
       scheduleSave();
+      queuePriceRefresh();
     });
     for (const [quick, modal] of [
       [el.quickLangIn, el.langIn],
@@ -1886,6 +2089,26 @@
     }
     el.model.addEventListener("input", updateSettingsSummary);
     el.model.addEventListener("change", updateSettingsSummary);
+    el.model.addEventListener("input", () => queuePriceRefresh());
+    el.model.addEventListener("change", () => queuePriceRefresh(0));
+    if (el.priceManualEnabled) {
+      el.priceManualEnabled.addEventListener("change", () => {
+        syncManualPrice();
+        scheduleSave();
+      });
+    }
+    if (el.btnPriceRefresh) {
+      el.btnPriceRefresh.addEventListener("click", async () => {
+        el.btnPriceRefresh.disabled = true;
+        el.btnPriceRefresh.textContent = "同步中…";
+        try {
+          await loadPrice(true);
+        } finally {
+          el.btnPriceRefresh.disabled = false;
+          el.btnPriceRefresh.textContent = "刷新";
+        }
+      });
+    }
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && el.settingsModal && !el.settingsModal.hidden) {
         closeSettingsSheet();
@@ -1999,8 +2222,6 @@
       refreshSummary();
       renderFiles();
 
-      /* First run settings are shown once a file exists (afterWorkReveal). */
-      state.firstRun = Boolean(data.first_run);
       await restoreFiles();
       await resumeJobFromUrl();
       await prepareFileFromUrl();

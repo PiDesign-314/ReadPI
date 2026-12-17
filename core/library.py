@@ -22,8 +22,12 @@ from . import annotations, config, pdfinfo
 LIBRARY_FILE = config.APP_DIR / "library.json"
 THUMB_DIR = config.APP_DIR / "thumbs"
 
-_ARTIFACT_RE = re.compile(r"^(?P<base>.+?)_(?P<kind>译文|双语对照)(?P<wm>（无水印）)?\.pdf$")
-_GLOSSARY_RE = re.compile(r"^(?P<base>.+?)_术语表\.csv$")
+#: ``<name> (2).pdf`` is how a second run of the same paper is stored; the
+#: marker is optional here so a re-translated file still counts as a result.
+_ARTIFACT_RE = re.compile(
+    r"^(?P<base>.+?)_(?P<kind>译文|双语对照)(?P<wm>（无水印）)?(?: \(\d+\))?\.pdf$"
+)
+_GLOSSARY_RE = re.compile(r"^(?P<base>.+?)_术语表(?: \(\d+\))?\.csv$")
 
 KIND_ORDER = {"译文": 0, "双语对照": 1, "术语表": 2}
 BAD_NAME_CHARS = '\\/:*?"<>|'

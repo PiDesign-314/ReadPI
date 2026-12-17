@@ -144,7 +144,7 @@ def test_compat_retry_respects_max_retries(workdir, monkeypatch):
         runner, "new_artifacts", lambda *a, **k: [artifact(output_dir, source=source)]
     )
     monkeypatch.setattr(
-        runner, "_verify_artifact", lambda art, status: missing_report(2)
+        runner, "_verify_artifact", lambda art, status, lang_out="": missing_report(2)
     )
     calls: list = []
 

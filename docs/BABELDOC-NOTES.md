@@ -226,14 +226,22 @@ Python 启动时会自动 import `sitecustomize.py`，由它调用 `babeldoc_gua
 
 ### 8.3 完整性校验 `core/translate_qa.py`（新增）
 
-`verify(source_pdf, output_pdf, kind, guard_status=None, page_filter=None)`：
+`verify(source_pdf, output_pdf, kind, guard_status=None, page_filter=None, lang_out="")`：
 
 - 有守卫状态时以逐段记录为准（真正的丢失：FAILED / LOST / RENDER_FAILED；保留原文单独统计）；
 - 再用 PDF 版式做独立兜底：单栏逐段落区块覆盖率（源段落框在产物页上没有文字 → 缺失）、
   双栏左右半页文字面积比（<0.35 → 右半缺失；实测健康页 0.65-0.94、坏页 0.23、空页 0.10-0.14）、
   整页空白（沿用 `core/pdfqa.py` 阈值）；
+- **译文未生成检查**（`lang_out`，2026-12 新增）：段落级检查只看见"有没有文字"，模型调用全部失败时
+  BabelDOC 会静默保留原文并正常退出，整篇英文也能通过版面校验。`_check_language` 因此再判断产物里
+  是否真的有译文：中文 / 日文 / 韩文目标统计产物中的中日韩字符，少于 `max(20, 0.4%)`
+  （`CJK_MIN_CHARS` / `CJK_MIN_SHARE`）即判为未生成；其它目标把产物与原文做规范化后的文本相似度比较，
+  ≥95%（`SAME_TEXT_RATIO`）视为原样返回。未提供 `lang_out` 时不做这项判断（避免把"保持原文的对照"
+  误报成未翻译）。命中时 `translation_missing=True`，`translation_missing_reason` 记录原因，并给出
+  「译文未生成：结果 PDF 仍是原文…请检查网络连接与 API Key」警告；
 - 返回 `ok / checked / expected_paragraphs / translated_paragraphs / untranslated_paragraphs /
-  missing / untranslated / blank_pages / warnings / guard`，每条缺失都带页码与段落 ID；
+  missing / untranslated / blank_pages / translation_missing / translation_missing_reason / lang_out /
+  warnings / guard`，每条缺失都带页码与段落 ID；
 - 自身任何异常都退化为 `checked=False`，绝不影响任务。
 
 `core/runner.py` 每次 BabelDOC 调用结束后都会校验；发现**真正缺失**时自动用兼容模式
@@ -243,13 +251,17 @@ Python 启动时会自动 import `sitecustomize.py`，由它调用 `babeldoc_gua
 `ILTranslatorLLMOnly` 的 JSON 批次协议，`--disable-rich-text-translate` 只去掉富文本占位符。
 因此自动重译主要降低"占位符/富文本样式"导致的失败，对"模型返回空串"这类问题真正兜底的是
 `core/babelguard` 的空译文拒写 + 重试 + 保留原文。
+**译文未生成不触发兼容模式重译**：模型调用全部失败时重译同配置也解决不了问题，runner 会把任务直接
+标为失败（`status="failed"`，`quality.translation_missing=True`），日志和结果都给出「请检查网络连接与
+API Key」提示，不再显示「翻译完成」。
 
 ### 8.4 结果字段与日志
 
-`/api/jobs/<id>` 的 `results[]` 新增 `incomplete`、`qc`（截断后的完整报告，含
-`missing_total` / `untranslated_total`）、`warning`（中文、带页码/段落 ID）；
-job 快照新增 `quality`（`checked / ok / missing / untranslated / pages / warnings`，
-同一文档同时产出单语/双语时按源文件去重，不重复计数）。
+`/api/jobs/<id>` 的 `results[]` 新增 `incomplete`、`translation_missing`、`qc`（截断后的完整报告，含
+`missing_total` / `untranslated_total` / `translation_missing`）、`warning`（中文、带页码/段落 ID）；
+`incomplete` 只表示段落缺失（整篇未翻译由 `translation_missing` 和任务失败状态表达）。
+job 快照新增 `quality`（`checked / ok / missing / untranslated / translation_missing / pages / warnings`，
+同一文档同时产出单语/双语时按源文件去重，不重复计数；`ok` 要求缺段为 0 **且** 没有 `translation_missing`）。
 结果卡沿用 `warning` / `blank_pages` 展示，并在有空白页时提供「用兼容模式重译」按钮。
 
 ### 8.5 回归测试

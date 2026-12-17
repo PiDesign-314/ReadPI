@@ -37,10 +37,11 @@ HARNESS = ROOT / "tests" / "zotero_plugin_harness.mjs"
 BOOTSTRAP = PLUGIN_DIR / "bootstrap.js"
 
 PLUGIN_ID = "babeldoc-studio@pidesign.local"
-EXPECTED_VERSION = "1.0.6"
+EXPECTED_VERSION = "1.0.7"
 PREF_KEYS = {
     "extensions.babeldoc.launchInfoPath": "",
     "extensions.babeldoc.appPath": "",
+    "extensions.babeldoc.host": "",
     "extensions.babeldoc.port": "",
     "extensions.babeldoc.autoLaunch": True,
     "extensions.babeldoc.passPage": True,

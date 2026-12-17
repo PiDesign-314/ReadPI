@@ -1,6 +1,6 @@
 # 在 Zotero 中打开 ReadPI
 
-适用版本：ReadPI **1.8.1**、Zotero 插件 **1.0.6**、Zotero **7–10**。
+适用版本：ReadPI **1.9.4**、Zotero 插件 **1.0.7**、Zotero **7–10**。
 Zotero 10.0.8 已在独立配置中验证插件加载、顶部图标和三项菜单。
 Zotero 的文献和文件夹会以只读快照显示在 Studio 结果库；PDF 原件仍由 Zotero 管理。
 Zotero 10 的文件夹读取使用 `Zotero.Collections.getByLibrary(libraryID, true)`，
@@ -29,7 +29,7 @@ Zotero 10 的文件夹读取使用 `Zotero.Collections.getByLibrary(libraryID, t
 1. 打开 ReadPI →「翻译设置」→ 拉到最底部「Zotero 集成」；
 2. 点「下载插件」，得到 `babeldoc-zotero-<版本>.xpi`；
   （也可以直接访问 `http://127.0.0.1:<端口>/api/zotero/plugin.xpi`，或从仓库的
-   `dist/babeldoc-zotero-1.0.6.xpi` 下载；从源码运行时可执行
+   `dist/babeldoc-zotero-1.0.7.xpi` 下载；从源码运行时可执行
    `python tools/build_zotero_plugin.py` 自行生成安装包）
 3. 在 Zotero 中打开 **工具 → 插件**，点右上角齿轮 → **从文件安装…**，选择刚下载的 `.xpi`；
    也可以把 `.xpi` 直接拖进插件窗口；
@@ -40,8 +40,8 @@ Zotero 10 的文件夹读取使用 `Zotero.Collections.getByLibrary(libraryID, t
 > Windows 的「来自 Internet」标记不会阻止 `.xpi` 安装。
 
 旧版 1.0.0、1.0.1 都缺少 Zotero 安装器要求的 HTTPS 更新地址；1.0.0 还限制到 `8.*`。
-请安装 `dist/babeldoc-zotero-1.0.6.xpi`。插件 1.0.4 已在真实 Zotero 10.0.8 的独立配置中确认兼容；
-1.0.6 沿用同一插件标识和工具栏位置，并通过插件测试验证。
+请安装 `dist/babeldoc-zotero-1.0.7.xpi`。插件 1.0.4 已在真实 Zotero 10.0.8 的独立配置中确认兼容；
+1.0.7 沿用同一插件标识和工具栏位置，并新增远程服务器 `host` 设置，已通过插件测试验证。
 更新清单不包含可自动安装的版本，现阶段使用手动安装更新。
 未来 Zotero 改动接口时仍可能需要更新插件。
 自定义数据目录无需改成默认目录：插件用 Zotero 的附件路径接口查找 PDF，
