@@ -27,7 +27,7 @@ ReadPI 把 PDF 翻译、双语阅读和文献管理放在同一个工作区。�
 
 | | Windows 桌面版 | 自托管共享版 |
 | --- | --- | --- |
-| 打开方式 | 下载 [Windows 发行包](https://github.com/PiDesign-314/ReadPI/releases) 或从源码启动 | 用电脑或手机浏览器打开部署者提供的 HTTPS 地址 |
+| 打开方式 | 下载 [Windows 发行包](https://github.com/PiDesign-314/ReadPI/releases) 或从源码启动 | 线上网址：https://designpi.me/readpi/app/ |
 | 文件与笔记 | 保存在这台电脑的用户目录 | 保存在服务器上，访客凭浏览器 Cookie 返回自己的工作区 |
 | Zotero | 服务器地址留空，插件自动查找本机应用 | 填入服务地址和工作区连接码，按需上传选中的 PDF |
 | AI 助读 | 可用本机已登录的 CLI 或模型 API | 公网访客使用自己的云端 API，无法调用服务器上的 CLI 或内网模型 |
