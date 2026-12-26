@@ -43,10 +43,14 @@ sys.path.insert(0, str(BASE_DIR))
 from core import (  # noqa: E402
     ai_reader,
     annotations,
+    zotero_marks,
+    batches,
+    billing,
     config,
     fonts,
     glossary,
     library,
+    netguard,
     notes,
     pdfexport,
     pdfinfo,
@@ -61,12 +65,13 @@ from core import (  # noqa: E402
     usage,
     zotero,
     zotero_library,
+    zotero_pairing,
 )
 from core.languages import LANGUAGES  # noqa: E402
 
 WEB_DIR = BASE_DIR / "web"
 
-APP_VERSION = "1.9.4"
+APP_VERSION = "1.11.0"
 # The reader checks these before trusting the server with the newer annotation
 # types; a stale process keeps an old API alive and silently drops them.  The
 # Zotero add-on uses "zotero" (plus the optional features) to tell a capable
@@ -74,7 +79,8 @@ APP_VERSION = "1.9.4"
 # in-app update notice.
 API_FEATURES = (
     "text", "ink", "styles", "fonts", "margin-notes", "toc", "ai-reader", "notes",
-    "notes-ai", "zotero", "zotero-library", "zotero-translate", "update-check",
+    "notes-ai", "zotero", "zotero-library", "zotero-translate", "zotero-cloud-sync", "zotero-annotations",
+    "update-check", "billing", "batch-translate", "zotero-meta", "zotero-remote",
 )
 
 
@@ -99,6 +105,7 @@ except AttributeError:  # pragma: no cover
     app.config["JSON_AS_ASCII"] = False
 
 manager = runner.JobManager()
+batch_manager = batches.BatchManager()
 
 
 # --------------------------------------------------------------------------- #
@@ -207,8 +214,11 @@ def _google_source(prompt: str) -> str | None:
 @app.post("/api/google/v1/<lang>/chat/completions")
 def google_chat_completions(lang: str):
     """OpenAI-compatible shim backed by the free Google Translate endpoint."""
-    if request.remote_addr not in {"127.0.0.1", "::1"}:
-        return _error("仅本机可用", 403)
+    if (
+        request.headers.get(netguard.PUBLIC_HEADER) == "1"
+        or request.remote_addr not in {"127.0.0.1", "::1"}
+    ):
+        return _error("仅内部调用可用", 403)
     payload = request.get_json(silent=True) or {}
     content = ""
     for message in payload.get("messages") or []:
@@ -287,7 +297,9 @@ def upload_font():
 #: Endpoints that must not mint an identity: uptime probes and browser
 #: favicon fetches arrive without a cookie, and minting one per probe would
 #: litter ``users/`` with empty folders and inflate the counters.
-_IDENTITY_FREE_PATHS = frozenset({"/api/health", "/favicon.ico", "/favicon.svg"})
+_IDENTITY_FREE_PATHS = frozenset(
+    {"/api/health", "/favicon.ico", "/favicon.svg", "/api/zotero/plugin.xpi"}
+)
 
 #: Per-browser isolation is for the shared phone deployment only. The Windows
 #: desktop build is single-user and must keep using its existing folder, so it
@@ -320,6 +332,18 @@ def _from_tailnet(text: str) -> bool:
         return False
 
 
+def _is_owner_session() -> bool:
+    """Owner/desktop sessions may use controls that affect the host itself.
+
+    In the shared phone build g.uid is the verified browser identity; public
+    tunnel guests never equal OWNER_UID. The desktop build (MULTIUSER off) is
+    single-user and keeps its historical local capabilities.
+    """
+    if not MULTIUSER:
+        return True
+    return getattr(g, "uid", None) == config.OWNER_UID
+
+
 @app.before_request
 def _bind_identity():
     """Give every visitor their own data folder (see core/session.py)."""
@@ -328,12 +352,36 @@ def _bind_identity():
         g.needs_cookie = False
         g.uid_token = config.set_uid(None)
         return None
+    supplied_code = (request.headers.get(zotero_pairing.TOKEN_HEADER) or "").strip()
+    if supplied_code:
+        uid = zotero_pairing.verify_token(supplied_code)
+        if not uid:
+            return _error("Zotero 连接码无效或已失效，请在 ReadPI 首页重新连接。", 401)
+        g.uid = uid
+        g.needs_cookie = False
+        g.zotero_plugin = True
+        g.uid_token = config.set_uid(uid)
+        usage.record(uid)
+        return None
+    if request.method == "GET" and request.path == "/api/zotero/login":
+        uid = zotero_pairing.redeem_login(request.args.get("ticket"))
+        if not uid:
+            return _error("Zotero 登录链接已失效，请回到 Zotero 重新点击 ReadPI。", 403)
+        g.uid = uid
+        g.needs_cookie = True
+        g.zotero_login_ok = True
+        g.uid_token = config.set_uid(uid)
+        usage.record(uid)
+        return None
     if (
         request.method in {"HEAD", "OPTIONS"}
         or request.path in _IDENTITY_FREE_PATHS
         # Machine callers (the workbench polls the admin endpoint) never carry a
         # cookie, so minting one per poll would invent a fake user every beat.
         or request.path.startswith("/api/admin/")
+        # Internal Google-compatible shim is called directly by BabelDOC over
+        # loopback, never by a browser. It must not mint guest identities.
+        or request.path.startswith("/api/google/")
     ):
         g.uid = None
         g.needs_cookie = False
@@ -381,6 +429,14 @@ def _attach_identity_cookie(response):
 @app.after_request
 def _no_cache(response):
     if response.mimetype in {"text/html", "application/javascript", "text/css"}:
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.after_request
+def _zotero_no_store(response):
+    """Pairing codes, ticket URLs and a Zotero library are never cacheable."""
+    if request.path.startswith("/api/zotero/"):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -494,6 +550,11 @@ def library_page():
     return send_from_directory(WEB_DIR, "library.html")
 
 
+@app.get("/billing")
+def billing_page():
+    return send_from_directory(WEB_DIR, "billing.html")
+
+
 @app.get("/viewer")
 def viewer_page():
     return send_from_directory(WEB_DIR, "viewer.html")
@@ -561,6 +622,8 @@ def admin_usage():
 @app.post("/api/quit")
 def quit_app():
     """Shut the local server down (used by the 退出应用 button)."""
+    if not _is_owner_session():
+        return _error("仅主人本机或 Tailscale 设备可用", 403)
     threading.Timer(0.4, lambda: os._exit(0)).start()
     return _json({"ok": True})
 
@@ -574,7 +637,7 @@ def restart_app():
     is exactly the kind of friction that hides the fix.  The page polls
     /api/health after calling this and reloads when the new server answers.
     """
-    if request.remote_addr not in {"127.0.0.1", "::1"}:
+    if not _is_owner_session():
         return _error("仅本机可用", 403)
     raw_port = request.host.rsplit(":", 1)[-1] if ":" in request.host else "8765"
     try:
@@ -645,6 +708,7 @@ def bootstrap():
         {
             "app": "BabelDOC Studio",
             "version": APP_VERSION,
+            "public_shared": netguard.is_public_guest(),
             "providers": [
                 {
                     "id": item["id"],
@@ -670,6 +734,39 @@ def bootstrap():
             },
         }
     )
+
+
+@app.get("/api/billing")
+def billing_index():
+    """This identity's translation ledger; never returns another user's data."""
+    data = billing.snapshot()
+    uid = config.current_uid() or config.OWNER_UID
+    activity: dict = {}
+    try:
+        for record in usage.snapshot():
+            if str(record.get("uid") or "") == uid:
+                activity = {
+                    "requests": int(record.get("requests") or 0),
+                    "jobs_started": int(record.get("jobs_started") or 0),
+                    "first_seen": record.get("first_seen"),
+                    "last_seen": record.get("last_seen"),
+                    "days": record.get("days") or {},
+                }
+                break
+    except Exception:
+        activity = {}
+    data.update({"ok": True, "activity": activity, "currency": "CNY"})
+    return _json(data)
+
+
+@app.post("/api/billing/budget")
+def billing_budget():
+    payload = request.get_json(silent=True) or {}
+    try:
+        budgets = billing.set_budget(payload.get("currency") or "CNY", payload.get("amount"))
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    return _json({"ok": True, "budget": budgets})
 
 
 @app.post("/api/settings")
@@ -710,6 +807,8 @@ def refresh_pricing():
 # --------------------------------------------------------------------------- #
 @app.post("/api/pick")
 def pick_files():
+    if not _is_owner_session():
+        return _error("仅主人本机或 Tailscale 设备可用", 403)
     payload = request.get_json(silent=True) or {}
     mode = payload.get("mode", "files")
     try:
@@ -723,6 +822,8 @@ def pick_files():
 
 @app.post("/api/inspect")
 def inspect_paths():
+    if not _is_owner_session():
+        return _error("仅主人本机或 Tailscale 设备可用", 403)
     payload = request.get_json(silent=True) or {}
     paths = payload.get("paths") or []
     return _json({"files": [pdfinfo.inspect(p) for p in paths if Path(p).exists()]})
@@ -834,7 +935,7 @@ def _normalize_job_payload(payload: dict) -> tuple[dict, list[str]]:
     lang_in = payload.get("lang_in") or "en"
     lang_out = payload.get("lang_out") or "zh"
     if provider_id == "google_free":
-        host = request.host or "127.0.0.1:8765"
+        host = (request.host if has_request_context() else "") or payload.get("_host") or "127.0.0.1:8765"
         port = host.rsplit(":", 1)[-1] if ":" in host else "8765"
         if not port.isdigit():
             port = "8765"
@@ -915,6 +1016,13 @@ def _normalize_job_payload(payload: dict) -> tuple[dict, list[str]]:
         "term_model_enabled": bool(payload.get("term_model_enabled", False)) and provider_id != "google_free",
         "google_free": provider_id == "google_free",
     }
+    # Anonymous public visitors may bring their own cloud API endpoint, but
+    # must not turn translation into a request to loopback/LAN/Tailscale.
+    if netguard.is_public_guest() and provider_id != "google_free":
+        try:
+            netguard.assert_provider_url(cfg["base_url"])
+        except ValueError as exc:
+            raise _JobStartError(str(exc), 400) from exc
     return cfg, files
 
 
@@ -928,7 +1036,7 @@ class _JobStartError(Exception):
         self.code = code
 
 
-def _start_job(payload: dict):
+def _start_job(payload: dict, *, owner_uid: str | None = None, batch_id: str = ""):
     """Validate a translation request and start it.
 
     Shared by ``POST /api/jobs`` and the Zotero ``mode: "translate"`` open, so
@@ -962,12 +1070,36 @@ def _start_job(payload: dict):
         pass
 
     try:
-        job = manager.start(cfg, files, exe)
+        job = manager.start(
+            cfg,
+            files,
+            exe,
+            owner_uid=owner_uid or config.current_uid() or config.OWNER_UID,
+            batch_id=batch_id,
+        )
     except RuntimeError as exc:
         raise _JobStartError(str(exc), status=409, code="job_running") from exc
     if has_request_context():
         usage.record(getattr(g, "uid", None), job_started=True)
+    elif owner_uid:
+        usage.record(owner_uid, job_started=True)
     return job
+
+
+def _start_batch_item(batch: dict, item: dict, _index: int = 0):
+    """Start one queued paper under the identity that created the batch."""
+    uid = str(batch.get("uid") or config.OWNER_UID)
+    token = config.set_uid(uid)
+    try:
+        payload = dict(batch.get("payload") or {})
+        payload["files"] = [item["path"]]
+        payload["_host"] = batch.get("host") or ""
+        return _start_job(payload, owner_uid=uid, batch_id=batch["id"])
+    finally:
+        config.reset_uid(token)
+
+
+batch_manager.attach(_start_batch_item, manager.cancel)
 
 
 @app.post("/api/jobs")
@@ -978,6 +1110,95 @@ def start_job():
     except _JobStartError as exc:
         return _error(exc.message, exc.status)
     return _json({"job": job.snapshot(0)})
+
+
+def _batch_for_request(batch_id: str) -> dict | None:
+    batch = batch_manager.get(batch_id)
+    if not batch:
+        return None
+    uid = str(config.current_uid() or config.OWNER_UID)
+    if str(batch.get("uid") or config.OWNER_UID) != uid:
+        return None
+    return batch
+
+
+@app.post("/api/batches")
+def start_batch():
+    payload = request.get_json(silent=True) or {}
+    raw_files = payload.get("files") or []
+    files: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_files if isinstance(raw_files, list) else []:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        path = Path(raw).expanduser()
+        try:
+            key = str(path.resolve())
+        except OSError:
+            continue
+        if key in seen or path.suffix.lower() != ".pdf" or not path.is_file():
+            continue
+        seen.add(key)
+        files.append(key)
+    if not files:
+        return _error("请先添加至少一个 PDF 文件", 400)
+    if batch_manager.active() or (
+        manager.current and manager.current.status in {"queued", "running"}
+    ):
+        return _error("已有翻译任务在运行，请先等待完成或取消。", 409)
+    # Validate the shared translation settings before creating a queue, so a
+    # missing model/key is a single clear error instead of N failed items.
+    try:
+        cfg, _ = _normalize_job_payload({**payload, "files": files[:1]})
+        if not cfg["base_url"]:
+            raise _JobStartError("请填写 API 地址", code="provider_not_configured")
+        if not cfg["model"]:
+            raise _JobStartError("请填写模型名称", code="provider_not_configured")
+        if not cfg["api_key"]:
+            raise _JobStartError("请填写 API Key", code="provider_not_configured")
+        if cfg["page_mode"] == "custom" and not cfg["page_range"]:
+            raise _JobStartError("请输入页面范围，例如 1-5,8")
+        if not _resolve_exe(config.public_settings()):
+            raise _JobStartError(
+                "没有找到 babeldoc 命令，请先安装 BabelDOC（uv tool install babeldoc）",
+                code="provider_not_configured",
+            )
+    except _JobStartError as exc:
+        return _error(exc.message, exc.status)
+    uid = str(config.current_uid() or config.OWNER_UID)
+    try:
+        batch = batch_manager.create(payload, files, uid, request.host or "")
+    except RuntimeError as exc:
+        return _error(str(exc), 409)
+    except ValueError as exc:
+        return _error(str(exc), 400)
+    return _json({"batch": batch})
+
+
+@app.get("/api/batches/current")
+def current_batch():
+    batch = batch_manager.current()
+    if not batch or str(batch.get("uid") or config.OWNER_UID) != str(
+        config.current_uid() or config.OWNER_UID
+    ):
+        return _json({"batch": None})
+    return _json({"batch": batch_manager.snapshot(batch["id"])})
+
+
+@app.get("/api/batches/<batch_id>")
+def batch_state(batch_id: str):
+    if not _batch_for_request(batch_id):
+        return _error("批量任务不存在", 404)
+    return _json({"batch": batch_manager.snapshot(batch_id)})
+
+
+@app.post("/api/batches/<batch_id>/cancel")
+def cancel_batch(batch_id: str):
+    if not _batch_for_request(batch_id):
+        return _error("批量任务不存在", 404)
+    if not batch_manager.cancel(batch_id):
+        return _error("批量任务已经结束", 409)
+    return _json({"cancelled": True, "batch": batch_manager.snapshot(batch_id)})
 
 
 @app.get("/api/jobs/<job_id>")
@@ -1171,7 +1392,10 @@ def get_annotations():
     target = _allowed_file(request.args.get("path", ""), (".pdf",))
     if not target:
         return _error("文件不可用", 404)
-    data = annotations.load(target)
+    with zotero_marks.lock:
+        data = annotations.load(target)
+    if request.args.get("since", type=float) == data["updated"]:
+        return _json({"unchanged": True})
     data["path"] = str(target)
     data["doc_id"] = annotations.document_id(target)
     return _json(data)
@@ -1184,7 +1408,9 @@ def save_annotations():
     if not target:
         return _error("文件不可用", 404)
     try:
-        data = annotations.save(target, payload.get("items") or [])
+        data = zotero_marks.viewer_save(target, payload)
+    except ValueError as exc:
+        return _error(str(exc))
     except OSError as exc:
         return _error(str(exc), 500)
     data["path"] = str(target)
@@ -1320,6 +1546,8 @@ def ai_settings_save():
 # --------------------------------------------------------------------------- #
 @app.post("/api/open")
 def open_path():
+    if not _is_owner_session():
+        return _error("仅主人本机或 Tailscale 设备可用", 403)
     payload = request.get_json(silent=True) or {}
     target = Path(payload.get("path") or "")
     if not target.exists():
@@ -1349,6 +1577,11 @@ def test_connection():
     model = (payload.get("model") or "").strip()
     if not base_url or not model:
         return _error("请先填写 API 地址与模型")
+    if netguard.is_public_guest():
+        try:
+            netguard.assert_provider_url(base_url)
+        except ValueError as exc:
+            return _error(str(exc), 400)
     body = json.dumps(
         {
             "model": model,
@@ -1515,10 +1748,161 @@ def _zotero_payload() -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
+def _zotero_request_payload() -> tuple[dict, tuple[str, bytes] | None]:
+    """Read either the legacy JSON call or a remote add-on's PDF upload.
+
+    Only loopback/owner callers could ever send a local ``path``.  The remote
+    form carries metadata plus the actual PDF bytes; its Windows/macOS path
+    never goes on the wire or into the server-side link registry.
+    """
+    if request.mimetype != "multipart/form-data":
+        return _zotero_payload(), None
+    raw = request.form.get("metadata") or "{}"
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise zotero.ZoteroError(
+            "Zotero 上传的文献信息格式不正确。", code="invalid_metadata", status=400
+        ) from exc
+    if not isinstance(payload, dict):
+        raise zotero.ZoteroError(
+            "Zotero 上传的文献信息格式不正确。", code="invalid_metadata", status=400
+        )
+    upload = request.files.get("file")
+    if upload is None:
+        raise zotero.ZoteroError(
+            "没有收到 Zotero 的 PDF 附件。", code="missing_file", status=400
+        )
+    return payload, (upload.filename or "paper.pdf", upload.read())
+
+
 def _zotero_local_only():
-    """The add-on is a local process; never expose file paths beyond loopback."""
-    if request.remote_addr not in {"127.0.0.1", "::1"}:
-        return _error("仅本机可用", 403)
+    """Most write-back endpoints need the owner or a paired add-on.
+
+    A paired guest keeps its own uid and data folder; the token only lets the
+    external Zotero process speak for the same isolated workspace as its
+    browser.  The browser cookie alone cannot poll deliveries or acknowledge
+    attachments.
+    """
+    if _is_owner_session() or getattr(g, "zotero_plugin", False):
+        return None
+    return _error("仅限已连接的 Zotero 插件访问", 403)
+
+
+def _zotero_web_allowed():
+    """Endpoints used by a guest's own Zotero cards in the results library."""
+    if not MULTIUSER or getattr(g, "uid", None):
+        return None
+    return _error("需要访客工作区", 403)
+
+
+def _zotero_browser_url(next_path: str, force: bool = False) -> str:
+    """A one-time browser hand-off for an external, paired Zotero process.
+
+    The local desktop flow opens its own app window and never calls this.
+    Uploads and token-authenticated add-on requests are the two remote signals.
+    """
+    if not (force or getattr(g, "zotero_plugin", False) or getattr(g, "zotero_uploaded", False)):
+        return ""
+    uid = getattr(g, "uid", None)
+    if not uid:
+        return ""
+    try:
+        return zotero_pairing.issue_login(uid, next_path)
+    except zotero_pairing.PairingError:
+        return ""
+
+
+def _with_zotero_browser_url(result: dict, next_path: str) -> dict:
+    browser_url = _zotero_browser_url(next_path)
+    if browser_url:
+        result["browser_url"] = browser_url
+        result["remote"] = True
+    return result
+
+
+@app.get("/api/zotero/login")
+def zotero_plugin_login():
+    """Redeem the add-on's one-time ticket and redirect inside the app mount."""
+    if not getattr(g, "zotero_login_ok", False):
+        return _error("Zotero 登录链接无效或已过期", 403)
+    next_path = str(request.args.get("next") or "/")
+    if not zotero_pairing.valid_next_path(next_path):
+        next_path = "/"
+    # /api/zotero/login sits two levels below the app root. This relative
+    # target works both at / and under the public /readpi/app/ mount without
+    # nginx having to inject a prefix. Cookie Path is rewritten by nginx.
+    return redirect("../../" + next_path.lstrip("/"), code=302)
+
+
+def _zotero_pairing_disallowed() -> bool:
+    """Never mint an owner-scoped code from the anonymous public mount."""
+    return bool(netguard.is_public_guest() and _is_owner_session())
+
+
+def _zotero_pairing_error(exc: zotero_pairing.PairingError):
+    return _json({**exc.payload(), "error": exc.message}, exc.status)
+
+
+@app.get("/api/zotero/integration")
+def zotero_integration():
+    """Small public-safe status used by the homepage install prompt.
+
+    "connected" means this workspace has actually heard from its Zotero add-on
+    (or, for the historical owner flow, already has its library snapshot).
+    A website cannot inspect local desktop add-ons, so an installed-but-never-
+    paired plugin necessarily still looks like "not connected" here.
+    """
+    uid = getattr(g, "uid", None)
+    state = zotero_pairing.info(uid) if uid else {"paired": False, "token_count": 0, "connected": False}
+    links = len(zotero.link_records())
+    legacy_owner = bool(_is_owner_session() and (links or zotero_library.snapshot() is not None))
+    connected = bool(state.get("connected") or legacy_owner)
+    return _json(
+        {
+            "ok": True,
+            "plugin": {
+                "available": zotero.plugin_available(),
+                "version": zotero.plugin_version(),
+            },
+            "connected": connected,
+            "paired": bool(state.get("paired")),
+            "token_count": int(state.get("token_count") or 0),
+            "max_tokens": zotero_pairing.MAX_TOKENS_PER_UID,
+            "link_count": links,
+            "pairing_enabled": bool(MULTIUSER),
+            "public_shared": netguard.is_public_guest(),
+        }
+    )
+
+
+@app.post("/api/zotero/pair")
+def zotero_pair():
+    """Issue a connection code for the current browser's own workspace."""
+    if not MULTIUSER:
+        return _error("桌面版 ReadPI 自动发现本机 Zotero，无需连接码。", 400)
+    if getattr(g, "zotero_plugin", False):
+        return _error("请在 ReadPI 网页版中管理 Zotero 连接码。", 403)
+    if _zotero_pairing_disallowed():
+        return _error("公网入口不提供主人工作区连接码，请通过 Tailscale 私网地址连接。", 403)
+    uid = getattr(g, "uid", None)
+    try:
+        issued = zotero_pairing.issue_token(uid or "")
+    except zotero_pairing.PairingError as exc:
+        return _zotero_pairing_error(exc)
+    return _json({"ok": True, **issued})
+
+
+@app.post("/api/zotero/pair/revoke")
+def zotero_pair_revoke():
+    """Invalidate all Zotero connections for this workspace."""
+    if getattr(g, "zotero_plugin", False):
+        return _error("请在 ReadPI 网页版中管理 Zotero 连接码。", 403)
+    if _zotero_pairing_disallowed():
+        return _error("请通过 Tailscale 私网地址管理主人工作区的连接码。", 403)
+    uid = getattr(g, "uid", None)
+    removed = zotero_pairing.revoke(uid) if uid else 0
+    return _json({"ok": True, "removed": removed})
     return None
 
 
@@ -1562,30 +1946,34 @@ TRANSLATE_NOT_CONFIGURED = "请先在 ReadPI 中配置翻译服务（API Key）"
 @app.post("/api/zotero/open")
 def zotero_open():
     """Import a Zotero attachment (once), then read it, prepare or translate it."""
-    denied = _zotero_local_only()
+    denied = _zotero_web_allowed()
     if denied:
         return denied
-    payload = _zotero_payload()
+    try:
+        payload, upload = _zotero_request_payload()
+    except zotero.ZoteroError as exc:
+        return _json(exc.payload(), exc.status)
+    g.zotero_uploaded = upload is not None
     mode = str(payload.get("mode") or "read").strip().lower()
     if mode == "prepare":
-        return _zotero_prepare(payload)
+        return _zotero_prepare(payload, upload)
     if mode == "translate":
-        return _zotero_translate(payload)
+        return _zotero_translate(payload, upload)
     if mode != "read":
         return _error("不支持的模式，请使用 read、prepare 或 translate", 400)
     try:
-        result = zotero.open_link(payload)
+        result = zotero.open_link(payload, upload=upload)
     except zotero.ZoteroError as exc:
         return _json(exc.payload(), exc.status)
     result["url"] = _viewer_url(
         result["path"], result.get("page") or 1, result.get("pages") or 0
     )
-    if payload.get("open_window", True) is not False:
+    if payload.get("open_window", True) is not False and _is_owner_session():
         _open_reader_window(result["url"])
-    return _json(result)
+    return _json(_with_zotero_browser_url(result, result["url"]))
 
 
-def _zotero_prepare(payload: dict):
+def _zotero_prepare(payload: dict, upload: tuple[str, bytes] | None = None):
     """Import the attachment and hand the library page a translation draft.
 
     The library's 翻译 button must open the translation page with the PDF
@@ -1593,31 +1981,34 @@ def _zotero_prepare(payload: dict):
     so this mode never starts a job and never needs a provider configuration.
     """
     try:
-        record, _copied = zotero.import_attachment(payload)
+        record, _copied = zotero.import_attachment(payload, upload=upload)
     except zotero.ZoteroError as exc:
         return _json(exc.payload(), exc.status)
     link_id = str(record.get("id") or "")
     imported_path = str(record.get("imported_path") or "")
     title = record.get("title") or Path(imported_path).stem
     url = "/?prepare=" + urllib.parse.quote(imported_path, safe="")
-    if payload.get("open_window") is True:
+    if payload.get("open_window") is True and _is_owner_session():
         _open_app_window(url)
     return _json(
-        {
-            "ok": True,
-            "mode": "prepare",
-            "link_id": link_id,
-            "path": imported_path,
-            "title": title,
-            "url": url,
-        }
+        _with_zotero_browser_url(
+            {
+                "ok": True,
+                "mode": "prepare",
+                "link_id": link_id,
+                "path": imported_path,
+                "title": title,
+                "url": url,
+            },
+            url,
+        )
     )
 
 
-def _zotero_translate(payload: dict):
+def _zotero_translate(payload: dict, upload: tuple[str, bytes] | None = None):
     """Import the attachment, then translate it with the app's saved settings."""
     try:
-        record, _copied = zotero.import_attachment(payload)
+        record, _copied = zotero.import_attachment(payload, upload=upload)
     except zotero.ZoteroError as exc:
         return _json(exc.payload(), exc.status)
     link_id = str(record.get("id") or "")
@@ -1630,16 +2021,19 @@ def _zotero_translate(payload: dict):
     if current is not None and current.status in {"queued", "running"}:
         if any(_same_file(path, imported_path) for path in current.files):
             return _json(
-                {
-                    "ok": True,
-                    "mode": "translate",
-                    "link_id": link_id,
-                    "job_id": current.id,
-                    "url": f"/?job={current.id}",
-                    "title": title,
-                    "already_running": True,
-                    "message": f"已有翻译任务在运行：{title}",
-                }
+                _with_zotero_browser_url(
+                    {
+                        "ok": True,
+                        "mode": "translate",
+                        "link_id": link_id,
+                        "job_id": current.id,
+                        "url": f"/?job={current.id}",
+                        "title": title,
+                        "already_running": True,
+                        "message": f"已有翻译任务在运行：{title}",
+                    },
+                    f"/?job={current.id}",
+                )
             )
         return _error("已有翻译任务在运行，请先等待完成或取消。", 409)
 
@@ -1663,19 +2057,22 @@ def _zotero_translate(payload: dict):
         )
 
     url = f"/?job={job.id}"
-    if payload.get("open_window", True) is not False:
+    if payload.get("open_window", True) is not False and _is_owner_session():
         _open_app_window(url)
     return _json(
-        {
-            "ok": True,
-            "mode": "translate",
-            "link_id": link_id,
-            "job_id": job.id,
-            "url": url,
-            "title": title,
-            "already_running": False,
-            "message": f"已开始翻译：{title}",
-        }
+        _with_zotero_browser_url(
+            {
+                "ok": True,
+                "mode": "translate",
+                "link_id": link_id,
+                "job_id": job.id,
+                "url": url,
+                "title": title,
+                "already_running": False,
+                "message": f"已开始翻译：{title}",
+            },
+            url,
+        )
     )
 
 
@@ -1709,6 +2106,80 @@ def zotero_status():
         return _json(exc.payload(), exc.status)
 
 
+@app.post("/api/zotero/annotations")
+def zotero_annotations():
+    denied = _zotero_local_only()
+    if denied:
+        return denied
+    payload = _zotero_payload()
+    for path, info in zotero_marks.documents():
+        if info["artifact_id"] != payload.get("artifact_id"):
+            continue
+        if info["zotero_attachment_key"] != payload.get("attachment_key") or not _allowed_file(str(path), (".pdf",)):
+            return _error("译文附件已变化", 409)
+        try:
+            changes = zotero_marks.exchange(path, info["artifact_id"], payload["items"])
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            return _error(f"无法同步批注：{exc}")
+        return _json({"ok": True, "changes": changes})
+    return _error("译文版本已变化", 409)
+
+
+@app.get("/api/zotero/deliveries")
+def zotero_deliveries():
+    """Finished translations waiting for the Zotero add-on to upload."""
+    denied = _zotero_local_only()
+    if denied:
+        return denied
+    retry_failed = str(request.args.get("retry") or "").lower() in {"1", "true", "yes"}
+    try:
+        result = zotero.pending_deliveries(request.args.get("variants"), retry_failed)
+        if request.args.get("annotations") == "1":
+            result["documents"] = [info for _, info in zotero_marks.documents()]
+    except zotero.ZoteroError as exc:
+        return _json(exc.payload(), exc.status)
+    return _json(result)
+
+
+@app.get("/api/zotero/artifact")
+def zotero_artifact():
+    """Stream one generated translation PDF to the add-on for import."""
+    denied = _zotero_local_only()
+    if denied:
+        return denied
+    try:
+        path, meta = zotero.delivery_artifact(
+            request.args.get("link_id") or "",
+            request.args.get("variant") or "",
+            request.args.get("artifact_id") or "",
+        )
+    except zotero.ZoteroError as exc:
+        return _json(exc.payload(), exc.status)
+    response = send_file(
+        path,
+        mimetype="application/pdf",
+        as_attachment=False,
+        download_name=meta["filename"],
+        conditional=True,
+        max_age=0,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-ReadPI-Artifact-Id"] = meta["artifact_id"]
+    return response
+
+
+@app.post("/api/zotero/delivery/ack")
+def zotero_delivery_ack():
+    """The add-on reports local import and successful Zotero cloud sync."""
+    denied = _zotero_local_only()
+    if denied:
+        return denied
+    try:
+        return _json(zotero.acknowledge_delivery(_zotero_payload()))
+    except zotero.ZoteroError as exc:
+        return _json(exc.payload(), exc.status)
+
+
 @app.post("/api/zotero/library")
 def zotero_library_push():
     """Store the add-on's Zotero library snapshot (collections + papers)."""
@@ -1724,7 +2195,7 @@ def zotero_library_push():
 @app.get("/api/zotero/library")
 def zotero_library_view():
     """The Zotero collection tree joined with BabelDOC's reading state."""
-    denied = _zotero_local_only()
+    denied = _zotero_web_allowed()
     if denied:
         return denied
     try:
@@ -1736,7 +2207,7 @@ def zotero_library_view():
 @app.get("/api/zotero/thumb")
 def zotero_thumb():
     """Thumbnail for a Zotero item; only paths the stored snapshot names."""
-    denied = _zotero_local_only()
+    denied = _zotero_web_allowed()
     if denied:
         return denied
     try:
@@ -1770,17 +2241,20 @@ def zotero_panel():
         route = "/library?source=zotero"
     if route not in {"/", "/library", "/library?source=zotero"}:
         return _error("不支持的页面，请使用 / 或 /library", 400)
-    if payload.get("open_window", True) is not False:
+    remote = bool(payload.get("remote")) or bool(getattr(g, "zotero_plugin", False))
+    if payload.get("open_window", True) is not False and _is_owner_session() and not remote:
         _open_app_window(route)
-    return _json({"ok": True, "route": route})
+    result = {"ok": True, "route": route}
+    browser_url = _zotero_browser_url(route, force=True) if remote else ""
+    if browser_url:
+        result["browser_url"] = browser_url
+        result["remote"] = True
+    return _json(result)
 
 
 @app.get("/api/zotero/plugin.xpi")
 def zotero_plugin_xpi():
     """Serve the add-on as an installable XPI (Zotero opens the MIME type)."""
-    denied = _zotero_local_only()
-    if denied:
-        return denied
     try:
         data, name = zotero.build_plugin_xpi()
     except zotero.ZoteroError as exc:
@@ -1796,7 +2270,7 @@ def zotero_plugin_xpi():
 # --------------------------------------------------------------------------- #
 def _update_local_only():
     """Checking/downloading is a local-desktop feature; other hosts get 403."""
-    if request.remote_addr not in {"127.0.0.1", "::1"}:
+    if request.remote_addr not in {"127.0.0.1", "::1"} or not _is_owner_session():
         return _error("仅本机可用", 403)
     return None
 
@@ -1830,6 +2304,11 @@ def _update_offline_payload(message: str = update.SOFT_ERROR) -> dict:
 @app.get("/api/update/check")
 def update_check():
     """Newest release; ``force=1`` refreshes, ``cache_only=1`` never touches the net."""
+    if not _is_owner_session():
+        # A public guest should get a normal "not available" answer, not a
+        # failed request on every page load. Updates are for the local/owner
+        # installation only.
+        return _json(_update_offline_payload("公网共享版不检查本机更新"))
     denied = _update_local_only()
     if denied:
         return denied

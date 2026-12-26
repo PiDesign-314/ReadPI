@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from core import config, toc
+from core import config, netguard, toc
 
 CLI_TIMEOUT = 180
 API_TIMEOUT = 180
@@ -870,6 +870,18 @@ def _normalize_provider(provider) -> dict:
             base_url = str(preset.get("base_url") or "")
     if not api_key:
         api_key = config.ai_api_key()
+    # Public shared visitors are BYOK/cloud-api only. They cannot invoke the
+    # owner's local Codex/Kimi/Claude CLI sessions or probe host-local model
+    # servers. Owner/desktop requests keep the full provider selection.
+    if netguard.is_public_guest():
+        if provider_id not in {"auto", "api"}:
+            raise ReaderError("公网共享入口仅支持填写自己的 API 地址与密钥", 403)
+        provider_id = "api"
+        if base_url:
+            try:
+                netguard.assert_provider_url(base_url)
+            except ValueError as exc:
+                raise ReaderError(str(exc), 400) from exc
     return {
         "id": provider_id,
         "model": explicit_model.strip(),
@@ -1127,6 +1139,11 @@ def _run_api(prompt: str, cfg: dict, images: list[dict] | None = None) -> dict:
             "未配置 API：请在 AI 设置中填写 API 地址与模型，或登录 Codex/Kimi/Claude CLI",
             503,
         )
+    if netguard.is_public_guest():
+        try:
+            netguard.assert_provider_url(base_url)
+        except ValueError as exc:
+            raise ReaderError(str(exc), 400) from exc
     url = (
         base_url
         if base_url.endswith("/chat/completions")

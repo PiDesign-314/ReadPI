@@ -22,6 +22,7 @@ desktop.ini
 
 dist/*
 !dist/babeldoc-zotero-1.0.7.xpi
+!dist/babeldoc-zotero-1.4.0.xpi
 runtime/
 
 # 本地生成

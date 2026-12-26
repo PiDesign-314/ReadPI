@@ -266,10 +266,10 @@ def test_zotero_http_open_position_and_status(studio, monkeypatch):
     assert calls and calls[0].startswith("/viewer?")
 
     # The imported copy is inside the folders the app is allowed to serve.
-    served = client.get(f"/api/file?path={data['path']}")
+    served = client.get("/api/file", query_string={"path": data["path"]})
     assert served.status_code == 200
     assert served.mimetype == "application/pdf"
-    annotations = client.get(f"/api/annotations?path={data['path']}")
+    annotations = client.get("/api/annotations", query_string={"path": data["path"]})
     assert annotations.status_code == 200
 
     position = client.post(

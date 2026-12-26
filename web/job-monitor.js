@@ -36,7 +36,7 @@
       </div>
     </div>
     <div class="job-monitor-track" aria-hidden="true"><i></i></div>
-    <a class="job-monitor-link" href="/">查看翻译进度 →</a>
+    <a class="job-monitor-link" href="./">查看翻译进度 →</a>
   </div>
   <button class="job-monitor-restore" type="button" aria-expanded="false"
           aria-controls="job-monitor-expanded" aria-label="翻译中，点击展开翻译进度"
@@ -97,7 +97,7 @@
       aria-labelledby="job-complete-title"><div class="job-complete-icon" aria-hidden="true">✓</div>
     <h2 id="job-complete-title">翻译完成</h2><p>译文已保存，可以在结果库中阅读。</p>
     <div class="job-complete-actions"><button type="button" data-close>稍后查看</button>
-    <a href="/library" data-library>打开结果库</a></div></section>`;
+    <a href="library?source=results" data-library>打开结果库</a></div></section>`;
   document.body.appendChild(notice);
   const dismiss = () => { notice.hidden = true; };
   notice.querySelector("[data-close]").addEventListener("click", dismiss);
@@ -112,25 +112,25 @@
     notified = job.id;
     sessionStorage.setItem(`readpi-notified-${job.id}`, "1");
     notice.hidden = false;
-    notice.querySelector("[data-library]").href = "/library";
+    notice.querySelector("[data-library]").href = "library?source=results";
     document.dispatchEvent(new CustomEvent("studio:job-complete", { detail: job }));
   }
 
   function syncReturnLinks(jobId) {
-    const target = jobId ? `/?job=${encodeURIComponent(jobId)}` : "/";
-    for (const link of document.querySelectorAll('a.pill-btn[href^="/"], a#back-link[href^="/"]')) {
+    const target = jobId ? `./?job=${encodeURIComponent(jobId)}` : "./";
+    for (const link of document.querySelectorAll('a.pill-btn[href="./"], a#back-link[href="./"]')) {
       if (!link.dataset.baseHref) {
         const raw = link.getAttribute("href") || "";
-        if (raw !== "/" && !raw.startsWith("/?job=")) continue;
-        link.dataset.baseHref = "/";
+        if (raw !== "./" && !raw.startsWith("./?job=")) continue;
+        link.dataset.baseHref = "./";
       }
-      if (link.dataset.baseHref === "/") link.href = target;
+      if (link.dataset.baseHref === "./") link.href = target;
     }
   }
 
   async function update() {
     try {
-      const data = await window.Studio.api("/api/jobs/current");
+      const data = await window.Studio.api("api/jobs/current");
       const job = data && data.job;
       if (!job) {
         resetCard();
@@ -155,7 +155,7 @@
         percentEl.textContent = `${lastPercent}%`;
         miniPercentEl.textContent = `${lastPercent}%`;
         card.querySelector(".job-monitor-track i").style.width = `${value}%`;
-        card.querySelector(".job-monitor-link").href = `/?job=${encodeURIComponent(job.id)}`;
+        card.querySelector(".job-monitor-link").href = `./?job=${encodeURIComponent(job.id)}`;
         syncReturnLinks(job.id);
         /* Refresh the collapsed button's accessible name with the new percent. */
         applyCollapsed();

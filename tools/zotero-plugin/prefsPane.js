@@ -15,9 +15,12 @@ var BabeldocPrefs = {
 		launchInfoPath: "extensions.babeldoc.launchInfoPath",
 		appPath: "extensions.babeldoc.appPath",
 		host: "extensions.babeldoc.host",
+		token: "extensions.babeldoc.token",
 		port: "extensions.babeldoc.port",
 		autoLaunch: "extensions.babeldoc.autoLaunch",
-		passPage: "extensions.babeldoc.passPage"
+		passPage: "extensions.babeldoc.passPage",
+		syncTranslations: "extensions.babeldoc.syncTranslations",
+		syncDual: "extensions.babeldoc.syncDual"
 	},
 	APP_NAME: "BabelDOC Studio",
 	DEFAULT_PORT: 8765,
@@ -57,6 +60,11 @@ var BabeldocPrefs = {
 	_prefInt(key, fallback) {
 		const value = parseInt(this._prefString(key), 10);
 		return Number.isFinite(value) ? value : fallback;
+	},
+
+	_authHeaders() {
+		const token = this._prefString("token");
+		return token ? { "X-ReadPI-Zotero-Token": token } : {};
 	},
 
 	async _pickFile(title, filters) {
@@ -145,14 +153,20 @@ var BabeldocPrefs = {
 			this._log("read launch-info failed: " + e);
 		}
 		for (const base of this._baseURLs(info)) {
-			const health = await this._getJSON(base + "/api/health", 900);
+			const health = await this._getJSON(base + "/api/health", 900, false);
 			if (!health || health.app !== this.APP_NAME) continue;
 			const status = await this._getJSON(base + "/api/zotero/status", 2000);
 			let detail = "已连接 · " + base.replace(/^https?:\/\//, "");
-			if (status) {
+			if (status && status.ok === true) {
 				const count = typeof status.link_count === "number" ? status.link_count : "?";
 				const version = status.plugin && status.plugin.version ? status.plugin.version : "未打包";
 				detail += " · 链接数 " + count + " · 插件版本 " + version;
+				if (status.deliveries && typeof status.deliveries.synced === "number") {
+					detail += " · 已回传译文 " + status.deliveries.synced + " 份";
+				}
+			} else {
+				this._status("连接失败：" + ((status && status.error) || "连接码无效，请在 ReadPI 首页重新生成"));
+				return;
 			}
 			this._status(detail);
 			return;
@@ -168,7 +182,7 @@ var BabeldocPrefs = {
 		this._status("正在打开 ReadPI…");
 		const info = await this._readLaunchInfo();
 		for (const base of this._baseURLs(info)) {
-			const health = await this._getJSON(base + "/api/health", 800);
+			const health = await this._getJSON(base + "/api/health", 800, false);
 			if (health && health.app === this.APP_NAME) {
 				try {
 					Zotero.launchURL(base + "/");
@@ -337,10 +351,11 @@ var BabeldocPrefs = {
 		return { ok: false, error: errors.join("；") || "启动失败" };
 	},
 
-	async _getJSON(url, timeout) {
+	async _getJSON(url, timeout, withAuth = true) {
 		try {
 			const xhr = await Zotero.HTTP.request("GET", url, {
 				timeout: timeout,
+				headers: withAuth ? this._authHeaders() : {},
 				responseType: "text",
 				noCache: true,
 				errorDelayMax: 0,

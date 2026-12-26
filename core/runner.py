@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import babelcache, pdf_overlay_fix, pdfqa, pricing
+from . import babelcache, billing, config, pdf_overlay_fix, pdfqa, pricing
 
 try:  # translation completeness verification (paragraph level)
     from . import translate_qa
@@ -482,6 +482,8 @@ class Job:
     quality: dict = field(default_factory=dict)
     _pending_usage: str | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    owner_uid: str = config.OWNER_UID
+    batch_id: str = ""
 
     def add_log(self, line: str) -> None:
         line = line.rstrip("\r\n")
@@ -640,6 +642,7 @@ class Job:
                 "cost": cost,
                 "quality": self.quality,
                 "files": [Path(f).name for f in self.files],
+                "batch_id": self.batch_id,
             }
 
 
@@ -1192,7 +1195,15 @@ class JobManager:
     def get(self, job_id: str) -> Job | None:
         return self._jobs.get(job_id)
 
-    def start(self, cfg: dict, files: list[str], exe: str) -> Job:
+    def start(
+        self,
+        cfg: dict,
+        files: list[str],
+        exe: str,
+        *,
+        owner_uid: str | None = None,
+        batch_id: str = "",
+    ) -> Job:
         with self._lock:
             if self._current and self._current.status in {"queued", "running"}:
                 raise RuntimeError("已有翻译任务在运行，请先等待完成或取消。")
@@ -1207,12 +1218,14 @@ class JobManager:
                 files=list(files),
                 command=build_command(cfg, files, exe),
                 runs=runs,
+                owner_uid=str(owner_uid or config.current_uid() or config.OWNER_UID),
+                batch_id=str(batch_id or ""),
             )
             job.results = []
             self._jobs[job.id] = job
             self._current = job
             thread = threading.Thread(
-                target=self._run, args=(job, output_dir), daemon=True
+                target=self._run_with_identity, args=(job, output_dir), daemon=True
             )
             thread.start()
             return job
@@ -1230,6 +1243,41 @@ class JobManager:
         return True
 
     def _run(self, job: Job, output_dir: Path) -> None:
+        """Own the whole lifetime of a worker thread.
+
+        ``_run_inner`` has several intentional early returns.  The wrapper
+        turns every exit (including an unexpected exception) into a terminal
+        state, appends the job to the persistent ledger, and never lets a
+        ledger failure mask the translation result.
+        """
+        try:
+            self._run_inner(job, output_dir)
+        except Exception as exc:  # defensive: a runner bug must stay visible
+            job.status = "failed"
+            job.stage = "翻译失败"
+            job.error = job.error or f"翻译进程异常：{exc}"
+            job.add_log(f"[studio] {job.error}")
+        finally:
+            if job.status not in {"succeeded", "failed", "cancelled"}:
+                job.status = "failed"
+                job.stage = "翻译失败"
+                job.error = job.error or "翻译任务异常结束"
+            if not job.finished_at:
+                job.finished_at = time.time()
+            try:
+                billing.record_job(job)
+            except Exception as exc:  # billing must never break translation
+                job.add_log(f"[studio] 账单记录失败：{exc}")
+
+    def _run_with_identity(self, job: Job, output_dir: Path) -> None:
+        """Propagate the request identity into the background worker thread."""
+        token = config.set_uid(job.owner_uid or config.OWNER_UID)
+        try:
+            self._run(job, output_dir)
+        finally:
+            config.reset_uid(token)
+
+    def _run_inner(self, job: Job, output_dir: Path) -> None:
         job.status = "running"
         job.stage = "启动 babeldoc"
         # A cached empty model answer is applied without validation by

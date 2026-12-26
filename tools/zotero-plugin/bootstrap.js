@@ -50,16 +50,18 @@ var BabelDOCBridge = (function () {
 	const TOOLBAR_TRANSLATE_ID = "babeldoc-toolbar-translate";
 	const TOOLBAR_READ_ID = "babeldoc-toolbar-read";
 	const TOOLBAR_LIBRARY_ID = "babeldoc-toolbar-library";
+	const TOOLBAR_SYNC_ID = "babeldoc-toolbar-sync-translations";
 	const TOOLBAR_SEPARATOR_ID = "babeldoc-toolbar-separator";
 	const TOOLBAR_CONTAINER_IDS = ["zotero-items-toolbar", "zotero-toolbar-item-tree", "zotero-items-toolbar-left"];
 
 	// Capability handshake (contract §1): "zotero" is required for every
-	// /api/zotero/* call; the newer library/translate endpoints have their own
+	// call under /api/zotero/; the newer library/translate endpoints have their own
 	// feature flags so an older-but-capable app degrades with a message instead
 	// of an HTTP 404.
 	const FEATURE_ZOTERO = "zotero";
 	const FEATURE_LIBRARY = "zotero-library";
 	const FEATURE_TRANSLATE = "zotero-translate";
+	const FEATURE_CLOUD_SYNC = "zotero-cloud-sync";
 
 	// app.py binds 8765 and walks upwards until it finds a free port
 	// (app.py:_free_port -> range(8765, 8805)), so the scan window is fixed.
@@ -75,6 +77,20 @@ var BabelDOCBridge = (function () {
 	const SNAPSHOT_MAX_COLLECTIONS = 2000;
 	const SNAPSHOT_MAX_ATTACHMENTS = 3;
 	const LIBRARY_POST_TIMEOUT_MS = 15000;
+
+	// Finished translations are pulled from ReadPI and imported as child PDFs
+	// of the linked Zotero item.  Zotero itself then performs the official
+	// metadata + file upload; the add-on only starts that sync and waits for it.
+	const DELIVERY_POLL_MS = 4000;
+	const DELIVERY_INITIAL_DELAY_MS = 3500;
+	const DELIVERY_RETRY_MAX_MS = 300000;
+	const DELIVERY_UPLOAD_TIMEOUT_MS = 120000;
+	const DELIVERY_SYNC_WAIT_MAX_MS = 180000;
+	const REMOTE_HEALTH_TIMEOUT_MS = 12000;
+	const DELIVERY_LIST_TIMEOUT_MS = 45000;
+	// A PDF uploaded from Zotero crosses Cloudflare and the phone's TLS proxy;
+	// this is not a quick JSON call.
+	const OPEN_UPLOAD_TIMEOUT_MS = 300000;
 
 	const HEALTH_TIMEOUT_MS = 900;
 	const HEALTH_TIMEOUT_FAST_MS = 600;
@@ -95,8 +111,11 @@ var BabelDOCBridge = (function () {
 	const PREF_APP_PATH = "appPath";
 	const PREF_PORT = "port";
 	const PREF_HOST = "host";
+	const PREF_TOKEN = "token";
 	const PREF_AUTO_LAUNCH = "autoLaunch";
 	const PREF_PASS_PAGE = "passPage";
+	const PREF_SYNC_TRANSLATIONS = "syncTranslations";
+	const PREF_SYNC_DUAL = "syncDual";
 
 	const state = {
 		id: PLUGIN_ID,
@@ -133,6 +152,23 @@ var BabelDOCBridge = (function () {
 			debounceMs: SNAPSHOT_DEBOUNCE_MS,
 			throttleMs: SNAPSHOT_THROTTLE_MS,
 			startupDelayMs: SNAPSHOT_STARTUP_DELAY_MS
+		}
+	};
+
+	const translationSync = {
+		timer: null,
+		token: 0,
+		running: false,
+		failures: 0,
+		retryAt: 0,
+		lastError: "",
+		lastResult: "",
+		lastNotifiedError: "",
+		hooks: {
+			pollMs: DELIVERY_POLL_MS,
+			initialDelayMs: DELIVERY_INITIAL_DELAY_MS,
+			retryMaxMs: DELIVERY_RETRY_MAX_MS,
+			syncWaitMaxMs: DELIVERY_SYNC_WAIT_MAX_MS
 		}
 	};
 
@@ -390,6 +426,18 @@ var BabelDOCBridge = (function () {
 		return raw.replace(/\/+$/, "");
 	}
 
+	/**
+	 * The paired workspace code is a header, never a query parameter. It is
+	 * only sent when the user put one in the add-on preferences; local desktop
+	 * use keeps relying on the loopback server and needs no code.
+	 */
+	function authHeaders(extra) {
+		const headers = Object.assign({}, extra || {});
+		const token = prefString(PREF_TOKEN, "").trim();
+		if (token) headers["X-ReadPI-Zotero-Token"] = token;
+		return headers;
+	}
+
 	function serverURLs(info) {
 		const remote = remoteHost();
 		if (remote) return [remote];
@@ -444,8 +492,13 @@ var BabelDOCBridge = (function () {
 
 	async function probeHealth(baseURL, timeout) {
 		try {
+			// A Tailscale peer (or its relay) can take several seconds to wake or
+			// answer.  Sub-second timeouts are only for scanning local ports.
+			const effectiveTimeout = remoteHost()
+				? Math.max(timeout || 0, REMOTE_HEALTH_TIMEOUT_MS)
+				: (timeout || HEALTH_TIMEOUT_MS);
 			const xhr = await Zotero.HTTP.request("GET", baseURL + "/api/health", {
-				timeout: timeout || HEALTH_TIMEOUT_MS,
+				timeout: effectiveTimeout,
 				responseType: "text",
 				noCache: true,
 				// Never let Zotero retry a 5xx for up to an hour: a local server
@@ -496,7 +549,7 @@ var BabelDOCBridge = (function () {
 	async function postJSON(baseURL, pathName, body, timeout) {
 		const xhr = await Zotero.HTTP.request("POST", baseURL + pathName, {
 			body: JSON.stringify(body),
-			headers: { "Content-Type": "application/json" },
+			headers: authHeaders({ "Content-Type": "application/json" }),
 			timeout: timeout || POST_TIMEOUT_MS,
 			errorDelayMax: 0,
 			successCodes: false
@@ -507,7 +560,54 @@ var BabelDOCBridge = (function () {
 		};
 	}
 
+	async function postUpload(baseURL, payload, timeout) {
+		const path = String((payload && payload.path) || "");
+		if (!path) throw new Error("找不到要上传的本地 PDF 附件");
+		const metadata = {};
+		for (const key of Object.keys(payload || {})) {
+			if (key !== "path") metadata[key] = payload[key];
+		}
+		// Never ask the phone server to open a window on its own desktop; the
+		// add-on opens the returned browser ticket on this computer instead.
+		metadata.open_window = false;
+		let binary;
+		try {
+			binary = await Zotero.File.getBinaryContentsAsync(path);
+		}
+		catch (e) {
+			throw new Error("读取 Zotero 本地 PDF 失败：" + errorText(e));
+		}
+		// Zotero.File returns a one-byte-per-char binary string. Passing it
+		// straight to Blob would UTF-8 encode bytes >= 0x80 and corrupt the PDF;
+		// copy the code units into a byte array first.
+		const bytes = new Uint8Array(binary.length);
+		for (let index = 0; index < binary.length; index++) {
+			bytes[index] = binary.charCodeAt(index) & 0xff;
+		}
+		const filename = path.split(/[\\/]/).pop() || "paper.pdf";
+		const blob = new Blob([bytes], { type: "application/pdf" });
+		const form = new FormData();
+		form.append("metadata", JSON.stringify(metadata));
+		form.append("file", blob, filename);
+		const xhr = await Zotero.HTTP.request("POST", baseURL + "/api/zotero/open", {
+			body: form,
+			// Zotero.HTTP.request removes this exact value so the XMLHttpRequest
+			// can add its multipart boundary automatically.
+			headers: authHeaders({ "Content-Type": "multipart/form-data" }),
+			timeout: timeout || OPEN_UPLOAD_TIMEOUT_MS,
+			errorDelayMax: 0,
+			successCodes: false
+		});
+		return {
+			status: (xhr && xhr.status) || 0,
+			data: parseJSON(xhr && xhr.responseText)
+		};
+	}
+
 	async function postOpen(baseURL, payload) {
+		// A configured remote server cannot read this computer's Zotero storage.
+		// Upload the bytes so public / Tailnet workspaces receive a managed copy.
+		if (remoteHost()) return postUpload(baseURL, payload, OPEN_UPLOAD_TIMEOUT_MS);
 		return postJSON(baseURL, "/api/zotero/open", payload, POST_TIMEOUT_MS);
 	}
 
@@ -517,6 +617,26 @@ var BabelDOCBridge = (function () {
 
 	async function postPanel(baseURL, body) {
 		return postJSON(baseURL, "/api/zotero/panel", body, POST_TIMEOUT_MS);
+	}
+
+	async function getJSON(baseURL, pathName, timeout) {
+		try {
+			const xhr = await Zotero.HTTP.request("GET", baseURL + pathName, {
+				timeout: timeout || POST_TIMEOUT_MS,
+				headers: authHeaders(),
+				responseType: "text",
+				noCache: true,
+				errorDelayMax: 0,
+				successCodes: false
+			});
+			return {
+				status: (xhr && xhr.status) || 0,
+				data: parseJSON(xhr && xhr.responseText)
+			};
+		}
+		catch (e) {
+			return { status: 0, data: null, error: e };
+		}
 	}
 
 
@@ -937,7 +1057,10 @@ var BabelDOCBridge = (function () {
 			// ignore
 		}
 		try {
-			line.setText("已在 ReadPI 中打开" + (page > 0 ? "（第 " + page + " 页）" : ""));
+			line.setText(
+				(data && data.remote ? "正在浏览器中打开 ReadPI" : "已在 ReadPI 中打开")
+				+ (page > 0 ? "（第 " + page + " 页）" : "")
+			);
 		}
 		catch (e) {
 			// ignore
@@ -951,6 +1074,23 @@ var BabelDOCBridge = (function () {
 		}
 		catch (e) {
 			// ignore
+		}
+	}
+
+	function openRemoteResult(baseURL, data) {
+		if (!remoteHost() || !data || !data.browser_url) return false;
+		const base = String(baseURL || remoteHost()).replace(/\/+$/, "");
+		const target = base + String(data.browser_url);
+		try {
+			const pending = Zotero.launchURL(target);
+			if (pending && typeof pending.catch === "function") {
+				pending.catch(function (error) { log("opening browser failed: " + error); });
+			}
+			return true;
+		}
+		catch (e) {
+			log("opening browser failed: " + e);
+			return false;
 		}
 	}
 
@@ -1254,6 +1394,101 @@ var BabelDOCBridge = (function () {
 		}
 	}
 
+	/**
+	 * Extra fields for ReadPI's Zotero-style details pane.
+	 *
+	 * ``toJSON`` covers Zotero's current type fields; the ItemFields loop is a
+	 * fallback for older Zotero builds.  Everything is guarded because these
+	 * fields are a convenience: a failure must never stop the library sync.
+	 */
+	function snapshotFieldsOf(item) {
+		const fields = {};
+		let count = 0;
+		const put = function (key, value) {
+			if (count >= 96) return;
+			if (typeof key !== "string" || !key) return;
+			if (value === undefined || value === null) return;
+			if (typeof value !== "string" && typeof value !== "number") return;
+			const text = String(value).trim().slice(0, 4000);
+			if (!text || fields[key]) return;
+			fields[key] = text;
+			count += 1;
+		};
+		try {
+			if (typeof item.toJSON === "function") {
+				const json = item.toJSON() || {};
+				for (const key of Object.keys(json)) put(key, json[key]);
+			}
+		}
+		catch (e) {
+			log("item.toJSON for library fields failed: " + e);
+		}
+		try {
+			if (Zotero.ItemFields && typeof Zotero.ItemFields.getItemTypeFields === "function") {
+				const ids = Zotero.ItemFields.getItemTypeFields(item.itemTypeID) || [];
+				for (const id of ids) {
+					try {
+						const name = Zotero.ItemFields.getName(id);
+						if (name && !fields[name]) put(name, item.getField(name));
+					}
+					catch (e) {
+						// Optional field not present on this Zotero version.
+					}
+				}
+			}
+		}
+		catch (e) {
+			log("item type fields for library snapshot failed: " + e);
+		}
+		for (const name of ["titleTranslation", "rating"]) {
+			try {
+				if (!fields[name]) put(name, item.getField(name));
+			}
+			catch (e) {
+				// Not every Zotero version exposes these fields.
+			}
+		}
+		return fields;
+	}
+
+	function snapshotTagsOf(item) {
+		try {
+			if (!item || typeof item.getTags !== "function") return [];
+			return (item.getTags() || [])
+				.map(function (entry) {
+					return entry && entry.tag !== undefined ? String(entry.tag).trim() : "";
+				})
+				.filter(function (tag) { return !!tag; })
+				.slice(0, 60);
+		}
+		catch (e) {
+			return [];
+		}
+	}
+
+	function snapshotNotesOf(item) {
+		try {
+			if (!item || typeof item.getNotes !== "function" || !Zotero.Items) return [];
+			const notes = [];
+			for (const id of (item.getNotes() || [])) {
+				try {
+					const note = Zotero.Items.get(id);
+					const html = note && typeof note.getNote === "function" ? note.getNote() : "";
+					const text = String(html || "").trim().slice(0, 3000);
+					if (text) notes.push(text);
+				}
+				catch (e) {
+					// Skip one unreadable child note.
+				}
+				if (notes.length >= 6) break;
+			}
+			return notes;
+		}
+		catch (e) {
+			return [];
+		}
+	}
+
 	async function attachmentPath(attachment) {
 		try {
 			const path = await attachment.getFilePathAsync();
@@ -1450,6 +1685,9 @@ var BabelDOCBridge = (function () {
 			failure = await attemptOpen(payload, line);
 			if (failure.ok) {
 				showSuccess(progress, line, failure.data);
+				if (openRemoteResult(failure.url, failure.data)) {
+					addDescription(progress, "若浏览器没有自动打开，请在已连接的 ReadPI 浏览器标签中手动刷新。");
+				}
 				return failure;
 			}
 			showFailure(progress, line, failure);
@@ -1555,6 +1793,10 @@ var BabelDOCBridge = (function () {
 
 	async function buildLibrarySnapshot() {
 		const libraries = [], collections = [], items = [];
+		// A remote ReadPI (public shared workspace or the Tailnet phone) cannot
+		// read this computer's Zotero paths. Send metadata only; the server
+		// joins a card to its managed PDF after the add-on uploads that file.
+		const remote = !!remoteHost();
 		if (!Zotero.Libraries || !Zotero.Collections || !Zotero.Items) return null;
 		for (const lib of await Zotero.Libraries.getAll()) {
 			libraries.push({ id: lib.libraryID, name: lib.name || "我的文库", type: lib.libraryType || "user" });
@@ -1574,19 +1816,22 @@ var BabelDOCBridge = (function () {
 				for (const attachment of pdfAttachmentsOf(item).slice(0, SNAPSHOT_MAX_ATTACHMENTS)) {
 					const path = await attachmentPath(attachment);
 					if (!path) continue;
-					attachments.push({ key: attachment.key, title: fieldOf(attachment, "title"),
-						filename: String(path).split(/[\\/]/).pop(), path: path,
-						size: attachment.attachmentSize || 0 });
+					const row = { key: attachment.key, title: fieldOf(attachment, "title"),
+						filename: String(path).split(/[\\/]/).pop(),
+						size: attachment.attachmentSize || 0 };
+					if (!remote) row.path = path;
+					attachments.push(row);
 				}
 				if (!attachments.length) continue;
 				items.push({ key: item.key, library_id: lib.libraryID,
 					title: fieldOf(item, "title"), creators: creatorsOf(item), year: yearOf(item),
 					doi: fieldOf(item, "DOI"), item_type: item.itemType || "",
 					date_added: item.dateAdded || "", collections: item.getCollections ? item.getCollections() : [],
+					fields: snapshotFieldsOf(item), tags: snapshotTagsOf(item), notes: snapshotNotesOf(item),
 					attachments: attachments });
 			}
 		}
-		return { schema: 1, synced: Date.now() / 1000, zotero_version: Zotero.version || "",
+		return { schema: 1, remote: remote, synced: Date.now() / 1000, zotero_version: Zotero.version || "",
 			libraries: libraries, collections: collections, items: items,
 			stats: { items: items.length, collections: collections.length,
 				truncated: items.length >= SNAPSHOT_MAX_ITEMS || collections.length >= SNAPSHOT_MAX_COLLECTIONS } };
@@ -1619,6 +1864,379 @@ var BabelDOCBridge = (function () {
 		}, SNAPSHOT_DEBOUNCE_MS);
 	}
 
+	/* ------------------------------------------------------------------ */
+	/* Finished translations -> Zotero library -> Zotero cloud sync        */
+	/* ------------------------------------------------------------------ */
+
+	// Poll together with delivery status. No database access outside Zotero's API.
+	const markVersions = new Map();
+	function nativeMarks(attachment) {
+		return attachment.getAnnotations().filter(a => !a.deleted && !a.annotationIsExternal &&
+			["highlight","underline","note","text","ink"].includes(a.annotationType)).map(a => ({
+				key: a.key, type: a.annotationType, color: a.annotationColor,
+				text: ["highlight","underline"].includes(a.annotationType) ? a.annotationText || "" : "",
+				comment: a.annotationComment || "", position: JSON.parse(a.annotationPosition)
+			}));
+	}
+
+	async function syncMarks(baseURL, documents, variants) {
+		for (const doc of documents) {
+			if (!state.started || !variants.includes(doc.variant)) continue;
+			try {
+				const parent = await findDeliveryParent(doc);
+				const attachment = findDeliveryAttachment(parent, doc);
+				if (!attachment || attachment.key !== doc.zotero_attachment_key ||
+					!attachment.isPDFAttachment() || !attachment.isEditable()) continue;
+				const items = nativeMarks(attachment);
+				const version = JSON.stringify([doc.revision, items]);
+				if (markVersions.get(doc.artifact_id) === version) continue;
+				if (!items.length && doc.revision === "0") continue;
+				const result = await postJSON(baseURL, "/api/zotero/annotations", {
+					artifact_id: doc.artifact_id, attachment_key: attachment.key, items
+				});
+				if (!result.data || !result.data.ok) throw new Error("HTTP " + result.status);
+				if (!state.started || JSON.stringify(nativeMarks(attachment)) !== JSON.stringify(items)) continue;
+				for (const row of result.data.changes) {
+					if (!state.started) return;
+					const existing = Zotero.Items.getByLibraryAndKey(attachment.libraryID, row.key);
+					if (existing) {
+						if (!items.some(a => a.key === row.key) || existing.parentID !== attachment.id ||
+							existing.deleted || !existing.isEditable() || existing.annotationIsExternal) continue;
+						row.tags = existing.getTags().map(t => ({ name: t.tag }));
+						row.authorName = existing.annotationAuthorName;
+					}
+					await Zotero.Annotations.saveFromJSON(attachment, row);
+				}
+				// Re-read after writes so normalized Zotero positions can be acknowledged.
+				if (!result.data.changes.length) markVersions.set(doc.artifact_id, version);
+				else markVersions.delete(doc.artifact_id);
+			} catch (e) { logError(e); }
+		}
+	}
+
+	function deliveryVariants() {
+		const variants = [];
+		if (prefBool(PREF_SYNC_TRANSLATIONS, true)) variants.push("translation");
+		if (prefBool(PREF_SYNC_DUAL, true)) variants.push("dual");
+		return variants;
+	}
+
+	function notifyDelivery(title, detail, isError) {
+		const progress = createProgressWindow();
+		const line = addProgressLine(progress, isError ? "dialog-error" : "dialog-information", title);
+		if (isError) {
+			try { line.setError(); } catch (e) { /* ignore */ }
+		}
+		addDescription(progress, detail);
+		showProgress(progress);
+		try { progress.startCloseTimer(isError ? NOTICE_CLOSE_MS : SUCCESS_CLOSE_MS); } catch (e) { /* ignore */ }
+	}
+
+	function errorText(error) {
+		if (!error) return "";
+		return String((error && (error.message || error.error)) || error || "未知错误");
+	}
+
+	async function findDeliveryParent(delivery) {
+		const libraryID = Number(delivery && delivery.library_id);
+		const itemKey = String((delivery && delivery.item_key) || "");
+		if (!Number.isInteger(libraryID) || libraryID <= 0 || !itemKey) {
+			const error = new Error("缺少 Zotero 文献标识");
+			error.terminalDelivery = true;
+			error.code = "parent_missing";
+			throw error;
+		}
+		let parent = null;
+		try {
+			if (typeof Zotero.Items.getByLibraryAndKey === "function") {
+				parent = Zotero.Items.getByLibraryAndKey(libraryID, itemKey);
+			}
+			if (!parent && typeof Zotero.Items.getByLibraryAndKeyAsync === "function") {
+				parent = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, itemKey);
+			}
+		}
+		catch (e) {
+			log("delivery parent lookup failed: " + e);
+		}
+		if (!parent || parent.deleted || (parent.isRegularItem && !parent.isRegularItem())) {
+			const error = new Error("对应的 Zotero 文献已不存在或在回收站中");
+			error.terminalDelivery = true;
+			error.code = "parent_missing";
+			throw error;
+		}
+		return parent;
+	}
+
+	/** Recover an attachment imported just before a crash or a failed upload. */
+	function findDeliveryAttachment(parent, delivery) {
+		const wantedTitle = String((delivery && delivery.title) || "");
+		const attachmentKey = String((delivery && delivery.zotero_attachment_key) || "");
+		try {
+			if (attachmentKey && typeof Zotero.Items.getByLibraryAndKey === "function") {
+				const known = Zotero.Items.getByLibraryAndKey(parent.libraryID, attachmentKey);
+				if (known && !known.deleted && known.parentID === parent.id) return known;
+			}
+		} catch (e) { log("known delivery lookup failed: " + e); }
+		try {
+			const ids = typeof parent.getAttachments === "function" ? (parent.getAttachments() || []) : [];
+			for (const id of ids) {
+				const attachment = Zotero.Items.get(id);
+				if (!attachment || attachment.deleted || attachment.parentID !== parent.id) continue;
+				if (wantedTitle && String(fieldOf(attachment, "title") || "") === wantedTitle) return attachment;
+			}
+		} catch (e) { log("delivery attachment scan failed: " + e); }
+		return null;
+	}
+
+	function deliveryTempFile(delivery) {
+		const dir = Zotero.getTempDirectory().clone();
+		dir.append("readpi-zotero-sync-" + delivery.artifact_id + "-" + delivery.variant + "-" + Date.now());
+		dir.create(Ci.nsIFile.DIRECTORY_TYPE, parseInt("700", 8));
+		const leaf = String(delivery.filename || "translation.pdf").replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(-160);
+		const file = dir.clone();
+		file.append(leaf || "translation.pdf");
+		return { dir: dir, file: file };
+	}
+
+	function removeDeliveryTemp(temp) {
+		if (!temp) return;
+		try {
+			if (temp.dir && temp.dir.exists()) temp.dir.remove(true);
+		}
+		catch (e) { log("delivery temp cleanup failed: " + e); }
+	}
+
+	async function importDelivery(baseURL, parent, delivery) {
+		if (!Zotero.HTTP || typeof Zotero.HTTP.download !== "function") {
+			throw new Error("当前 Zotero 版本不支持下载译文附件");
+		}
+		if (!Zotero.Attachments || typeof Zotero.Attachments.importFromFile !== "function") {
+			throw new Error("当前 Zotero 版本不支持导入附件");
+		}
+		const temp = deliveryTempFile(delivery);
+		try {
+			const url = baseURL + String(delivery.download_path || "");
+			const response = await Zotero.HTTP.download(url, temp.file.path, {
+				timeout: DELIVERY_UPLOAD_TIMEOUT_MS,
+				errorDelayMax: 0,
+				successCodes: false,
+				noCache: true,
+				headers: authHeaders()
+			});
+			if (!response || response.status !== 200) {
+				const error = new Error("ReadPI 译文下载失败（HTTP " + ((response && response.status) || 0) + "）");
+				error.transientDelivery = true;
+				throw error;
+			}
+			const attachment = await Zotero.Attachments.importFromFile({
+				file: temp.file.path,
+				parentItemID: parent.id,
+				title: delivery.title,
+				contentType: "application/pdf"
+			});
+			if (!attachment || !attachment.key) throw new Error("Zotero 没有返回新建的译文附件");
+			return attachment;
+		}
+		finally { removeDeliveryTemp(temp); }
+	}
+
+	async function acknowledgeDelivery(baseURL, delivery, state, attachmentKey, error) {
+		const reply = await postJSON(baseURL, "/api/zotero/delivery/ack", {
+			link_id: delivery.link_id,
+			variant: delivery.variant,
+			artifact_id: delivery.artifact_id,
+			state: state,
+			attachment_key: attachmentKey || "",
+			error: errorText(error || "")
+		}, POST_TIMEOUT_MS);
+		if (reply.status !== 200 || !reply.data || !reply.data.ok) {
+			log("delivery acknowledgement failed: HTTP " + reply.status);
+			return false;
+		}
+		return true;
+	}
+
+	/** Run Zotero's official sync, which uploads both metadata and file storage. */
+	async function runZoteroCloudSync(libraryID) {
+		const runner = Zotero.Sync && Zotero.Sync.Runner;
+		if (!runner || typeof runner.sync !== "function") return { ok: false, message: "当前 Zotero 版本没有同步接口" };
+		if (runner.enabled === false) return { ok: false, message: "请先在 Zotero 中登录并启用云同步" };
+		const waitStarted = Date.now();
+		while (runner.syncInProgress) {
+			if (Date.now() - waitStarted > translationSync.hooks.syncWaitMaxMs) {
+				return { ok: false, message: "等待 Zotero 现有同步任务超时" };
+			}
+			await delay(400);
+		}
+		let failure = null;
+		try {
+			await runner.sync({
+				background: false,
+				onError: function (error) { failure = error; }
+			});
+		}
+		catch (e) { failure = e; }
+		if (!failure && typeof runner.getErrorsByLibrary === "function") {
+			const errors = runner.getErrorsByLibrary(libraryID) || [];
+			if (errors.length) failure = errors[0];
+		}
+		if (failure) return { ok: false, message: "Zotero 云端同步失败：" + errorText(failure) };
+		return { ok: true };
+	}
+
+	function deliveryIsSynced(attachment) {
+		const live = (attachment && Zotero.Items.get(attachment.id)) || attachment;
+		if (!live) return false;
+		if (live.synced === false) return false;
+		const storage = Zotero.Sync && Zotero.Sync.Storage;
+		const local = storage && storage.Local;
+		const inSync = local && Number(local.SYNC_STATE_IN_SYNC);
+		if (!Number.isFinite(inSync)) return false;
+		// Zotero uploads the item metadata and its file separately.  A positive
+		// version only confirms the former; attachmentSyncState == IN_SYNC is
+		// the storage engine's confirmation that the PDF itself finished uploading.
+		return Number(live.attachmentSyncState) === inSync && Number(live.version) > 0;
+	}
+
+	async function processDelivery(baseURL, delivery) {
+		const parent = await findDeliveryParent(delivery);
+		let attachment = findDeliveryAttachment(parent, delivery);
+		let imported = false;
+		if (!attachment) {
+			attachment = await importDelivery(baseURL, parent, delivery);
+			imported = true;
+			// This acknowledgement is recoverable: a failed upload keeps the
+			// delivery pending, and the deterministic title prevents duplicates.
+			await acknowledgeDelivery(baseURL, delivery, "imported", attachment.key, "");
+		}
+		const synced = await runZoteroCloudSync(Number(delivery.library_id));
+		if (!synced.ok) {
+			const error = new Error(synced.message);
+			error.transientDelivery = true;
+			throw error;
+		}
+		if (!deliveryIsSynced(attachment)) {
+			const error = new Error("Zotero 条目已同步，但译文 PDF 文件尚未确认上传，稍后会自动重试");
+			error.transientDelivery = true;
+			throw error;
+		}
+		const acknowledged = await acknowledgeDelivery(baseURL, delivery, "synced", attachment.key, "");
+		if (!acknowledged) log("cloud sync succeeded but ReadPI acknowledgement failed; will reconcile on next poll");
+		translationSync.lastResult = (delivery.source_title || delivery.filename || "译文") + " · " + (delivery.label || "译文");
+		return { attachment: attachment, imported: imported };
+	}
+
+	/**
+	 * Pull at most one finished PDF, add it as a child attachment, run Zotero's
+	 * sync and only then mark it synced.  One item per turn keeps the UI and the
+	 * upload queue responsive when several old translations are backfilled.
+	 */
+	async function pollTranslationSync(manual) {
+		const now = Date.now();
+		if (!state.started) return { ok: false, stopped: true };
+		if (translationSync.running) return { ok: false, busy: true };
+		if (!manual && now < translationSync.retryAt) return { ok: true, waiting: true };
+		const variants = deliveryVariants();
+		if (!variants.length) {
+			if (manual) notifyDelivery("没有启用译文同步", "请在 Zotero 的 ReadPI 设置中勾选要同步的版本。", true);
+			return { ok: true, disabled: true };
+		}
+		translationSync.running = true;
+		try {
+			const info = await readLaunchInfo();
+			const found = await discoverServer(info, HEALTH_TIMEOUT_FAST_MS);
+			if (!found.server) return { ok: true, offline: true };
+			if (!hasFeature(found.server, FEATURE_CLOUD_SYNC)) {
+				if (manual) notifyDelivery("ReadPI 需要更新", "服务器还不支持译文回传，请先升级 ReadPI。", true);
+				return { ok: true, unsupported: true };
+			}
+			const query = "variants=" + encodeURIComponent(variants.join(",")) + (manual ? "&retry=1" : "")
+				+ (hasFeature(found.server, "zotero-annotations") ? "&annotations=1" : "");
+			const reply = await getJSON(found.server.url, "/api/zotero/deliveries?" + query, DELIVERY_LIST_TIMEOUT_MS);
+			if (reply.status !== 200 || !reply.data || !reply.data.ok) {
+				throw new Error((reply.data && reply.data.error) || "无法读取待同步译文（HTTP " + reply.status + "）");
+			}
+			if (Array.isArray(reply.data.documents)) await syncMarks(found.server.url, reply.data.documents, variants);
+			const items = Array.isArray(reply.data.items) ? reply.data.items : [];
+			if (!items.length) {
+				translationSync.failures = 0;
+				translationSync.retryAt = 0;
+				if (manual) notifyDelivery("译文已全部同步", "Zotero 文库和云端没有待上传的译文。", false);
+				return { ok: true, count: 0 };
+			}
+			const delivery = items[0];
+			try {
+				const result = await processDelivery(found.server.url, delivery);
+				translationSync.failures = 0;
+				translationSync.retryAt = 0;
+				translationSync.lastError = "";
+				translationSync.lastNotifiedError = "";
+				notifyDelivery(
+					"译文已同步到 Zotero 云端",
+					(delivery.source_title || delivery.filename) + " · " + delivery.label + " · 附件 " + result.attachment.key,
+					false
+				);
+				return { ok: true, delivery: delivery, attachment: result.attachment, imported: result.imported };
+			}
+			catch (error) {
+				if (error && error.terminalDelivery) {
+					await acknowledgeDelivery(found.server.url, delivery, "failed", "", error);
+					notifyDelivery("译文未能加入 Zotero", errorText(error), true);
+					return { ok: false, error: errorText(error), terminal: true, delivery: delivery };
+				}
+				throw error;
+			}
+		}
+		catch (error) {
+			translationSync.failures += 1;
+			const backoff = Math.min(translationSync.hooks.retryMaxMs, translationSync.hooks.pollMs * Math.pow(2, translationSync.failures));
+			translationSync.retryAt = Date.now() + backoff;
+			translationSync.lastError = errorText(error);
+			logError(error);
+			if (manual || translationSync.lastNotifiedError !== translationSync.lastError) {
+				translationSync.lastNotifiedError = translationSync.lastError;
+				notifyDelivery("译文同步暂未完成", translationSync.lastError + "；稍后会自动重试。", true);
+			}
+			return { ok: false, error: translationSync.lastError };
+		}
+		finally { translationSync.running = false; }
+	}
+
+	function scheduleTranslationPoll(delay) {
+		if (translationSync.timer) clearTimeout(translationSync.timer);
+		translationSync.timer = null;
+		if (!state.started) return;
+		const token = translationSync.token;
+		translationSync.timer = setTimeout(async function () {
+			translationSync.timer = null;
+			if (!state.started || token !== translationSync.token) return;
+			try { await pollTranslationSync(false); }
+			catch (e) { logError(e); }
+			if (state.started && token === translationSync.token) scheduleTranslationPoll(translationSync.hooks.pollMs);
+		}, Math.max(0, Number(delay) || 0));
+	}
+
+	function startTranslationSync() {
+		translationSync.token += 1;
+		translationSync.failures = 0;
+		translationSync.retryAt = 0;
+		translationSync.lastError = "";
+		scheduleTranslationPoll(translationSync.hooks.initialDelayMs);
+	}
+
+	function stopTranslationSync() {
+		markVersions.clear();
+		translationSync.token += 1;
+		if (translationSync.timer) clearTimeout(translationSync.timer);
+		translationSync.timer = null;
+	}
+
+	async function syncTranslationsNow() {
+		translationSync.retryAt = 0;
+		translationSync.failures = 0;
+		return pollTranslationSync(true);
+	}
+
 	function installMainToolbar(win) {
 		if (!win || !win.document) return;
 		const doc = win.document;
@@ -1646,12 +2264,14 @@ var BabelDOCBridge = (function () {
 		const actions = [
 			[TOOLBAR_TRANSLATE_ID, "翻译", "translate"],
 			[TOOLBAR_READ_ID, "阅读", "read"],
-			[TOOLBAR_LIBRARY_ID, "打开结果库", "library"]
+			[TOOLBAR_LIBRARY_ID, "打开结果库", "library"],
+			[TOOLBAR_SYNC_ID, "立即同步译文到 Zotero", "sync"]
 		];
 		for (const [id, label, action] of actions) {
 			const entry = make("menuitem"); entry.id = id; entry.setAttribute("label", label);
 			entry.addEventListener("command", function () {
 				if (action === "library") openLibraryPanel().catch(logError);
+				else if (action === "sync") syncTranslationsNow().catch(logError);
 				else openSelectedItems(win, action).catch(logError);
 			});
 			popup.appendChild(entry);
@@ -1689,7 +2309,12 @@ var BabelDOCBridge = (function () {
 			notifyNothing("请启动支持 Zotero 文库的新版 ReadPI。"); return { ok: false };
 		}
 		await syncLibrary(true);
-		return postPanel(ready.server.url, { route: "library" });
+		const reply = await postPanel(ready.server.url, {
+			route: "library",
+			remote: !!remoteHost()
+		});
+		openRemoteResult(ready.server.url, reply && reply.data);
+		return reply;
 	}
 
 	/* ------------------------------------------------------------------ */
@@ -2080,6 +2705,7 @@ var BabelDOCBridge = (function () {
 			}
 		} catch (e) { logError(e); }
 		snapshot.startupTimer = setTimeout(function () { syncLibrary(false); }, SNAPSHOT_STARTUP_DELAY_MS);
+		startTranslationSync();
 		// Enabling a plugin while a window is already open must not require a
 		// restart; onMainWindowLoad runs for existing windows too on most
 		// versions, and installItemMenu() is idempotent either way.
@@ -2099,6 +2725,7 @@ var BabelDOCBridge = (function () {
 
 	function shutdown({ id, version, rootURI } = {}, reason) {
 		state.started = false;
+		stopTranslationSync();
 		++snapshot.debounceToken;
 		if (snapshot.startupTimer) clearTimeout(snapshot.startupTimer);
 		snapshot.startupTimer = null;
@@ -2218,7 +2845,12 @@ var BabelDOCBridge = (function () {
 			serverURLs: serverURLs,
 			probeHealth: probeHealth,
 			findServer: findServer,
+			authHeaders: authHeaders,
+			postJSON: postJSON,
+			getJSON: getJSON,
 			postOpen: postOpen,
+			postUpload: postUpload,
+			openRemoteResult: openRemoteResult,
 			execNoWait: execNoWait,
 			execBatch: execBatch,
 			execLauncher: execLauncher,
@@ -2243,6 +2875,11 @@ var BabelDOCBridge = (function () {
 			openPayload: openPayload,
 			buildLibrarySnapshot: buildLibrarySnapshot,
 			syncLibrary: syncLibrary,
+			translationSync: translationSync,
+			deliveryVariants: deliveryVariants,
+			pollTranslationSync: pollTranslationSync,
+			syncTranslationsNow: syncTranslationsNow,
+			runZoteroCloudSync: runZoteroCloudSync,
 			openLibraryPanel: openLibraryPanel,
 			attemptOpen: attemptOpen,
 			confirmRetry: confirmRetry,

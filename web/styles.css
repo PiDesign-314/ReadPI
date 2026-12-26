@@ -2588,3 +2588,274 @@ body.settings-open { overflow: hidden; }
   #engine-pill { padding: 0 8px; }
   #engine-text { display: none; }
 }
+
+/* ==================================================================== *
+ *  Zotero connection card (homepage, hidden once the add-on connects)  *
+ * ==================================================================== */
+.zotero-callout {
+  --zotero-warm: #c4452d;
+  --zotero-warm-hover: #aa3823;
+  width: 100%;
+  border: 1px solid color-mix(in srgb, #e75a3c 24%, var(--line));
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(520px 150px at 100% 0%, rgba(231, 90, 60, 0.11), transparent 68%),
+    var(--card);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  text-align: left;
+}
+.zotero-callout-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 15px 18px;
+}
+.zotero-callout-mark {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: linear-gradient(145deg, #ea6a4b, #c4452d);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 7px 14px -8px rgba(155, 52, 31, .7);
+  font: 750 23px/1 Georgia, "Times New Roman", serif;
+}
+.zotero-callout-copy { min-width: 0; }
+.zotero-callout-kicker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 3px;
+  color: #a63c27;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  line-height: 1.4;
+}
+.zotero-callout-version {
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: 0;
+}
+.zotero-callout-version:not(:empty)::before { content: "· "; }
+.zotero-callout-copy h2 {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -.15px;
+  line-height: 1.35;
+}
+.zotero-callout-copy p {
+  margin: 4px 0 0;
+  color: var(--text-2);
+  font-size: 12.25px;
+  line-height: 1.55;
+}
+.zotero-callout-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.zotero-bridge-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font: 600 12px/1.25 var(--font);
+  letter-spacing: 0;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-1) ease, border-color var(--dur-1) ease, transform var(--dur-1) ease;
+}
+.zotero-bridge-btn:active { transform: scale(.98); }
+.zotero-bridge-btn:focus-visible, .zotero-copy-btn:focus-visible, .zotero-revoke-btn:focus-visible,
+.zotero-settings-link:focus-visible {
+  outline: 2px solid var(--zotero-warm, var(--accent));
+  outline-offset: 2px;
+}
+.zotero-bridge-btn[disabled], .zotero-copy-btn[disabled], .zotero-revoke-btn[disabled] {
+  opacity: .55;
+  cursor: wait;
+}
+.zotero-bridge-primary { background: var(--zotero-warm); color: #fff; }
+.zotero-bridge-primary:hover { background: var(--zotero-warm-hover); }
+.zotero-bridge-secondary {
+  border-color: var(--line-strong);
+  background: color-mix(in srgb, var(--card) 76%, transparent);
+  color: var(--text);
+}
+.zotero-bridge-secondary:hover { background: var(--fill-1); }
+.zotero-bridge-secondary[aria-expanded="true"] {
+  border-color: color-mix(in srgb, #e75a3c 42%, var(--line));
+  background: color-mix(in srgb, #e75a3c 9%, var(--card));
+}
+.zotero-connect-panel {
+  padding: 17px 18px 16px;
+  border-top: 1px dashed color-mix(in srgb, #e75a3c 24%, var(--line));
+  background: color-mix(in srgb, var(--card-soft) 88%, rgba(231, 90, 60, 0.035));
+  animation: zotero-panel-in .22s var(--ease-standard);
+}
+@keyframes zotero-panel-in { from { opacity: 0; transform: translateY(-4px); } }
+.zotero-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.zotero-steps li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 8px; align-items: start; }
+.zotero-step-num {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #a63c27;
+  background: rgba(231, 90, 60, .12);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.zotero-steps strong { display: block; font-size: 12.5px; font-weight: 650; color: var(--text); line-height: 1.45; }
+.zotero-steps p { margin: 3px 0 0; color: var(--text-2); font-size: 11.75px; line-height: 1.58; }
+.zotero-connection-grid {
+  display: grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.35fr);
+  gap: 12px;
+  margin-top: 16px;
+}
+.zotero-credential { min-width: 0; }
+.zotero-credential > label {
+  display: block;
+  margin: 0 0 5px 2px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.zotero-copy-row {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 38px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  overflow: hidden;
+}
+.zotero-copy-row code {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  padding: 7px 11px;
+  color: var(--text);
+  background: transparent;
+  font: 11.5px/1.55 var(--mono);
+  word-break: break-all;
+}
+.zotero-copy-btn {
+  flex: none;
+  min-width: 48px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  background: var(--card-soft);
+  color: var(--zotero-warm);
+  font: 600 11.5px var(--font);
+  cursor: pointer;
+}
+.zotero-copy-btn:hover { background: var(--fill-1); }
+.zotero-token-placeholder {
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  padding: 7px 11px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.zotero-connect-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 13px;
+}
+.zotero-connect-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.zotero-revoke-btn {
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font: 500 11.5px/1.5 var(--font);
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+}
+.zotero-revoke-btn:hover { color: #b33322; }
+.zotero-pair-note { color: var(--text-3); font-size: 11.25px; line-height: 1.5; }
+.zotero-panel-status { min-height: 0; margin: 9px 0 0; color: var(--text-2); font-size: 11.75px; line-height: 1.55; }
+.zotero-panel-status:empty { display: none; }
+.zotero-panel-status[data-kind="bad"] { color: #c03e29; }
+.zotero-panel-status[data-kind="good"] { color: var(--green); }
+.zotero-panel-foot {
+  margin: 11px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.55;
+}
+.zotero-settings-manage { margin-top: 10px; }
+.zotero-settings-link {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: 600 12px/1.5 var(--font);
+  cursor: pointer;
+}
+.zotero-settings-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .zotero-callout-kicker,
+  :root:not([data-theme="light"]) .zotero-step-num,
+  :root:not([data-theme="light"]) .zotero-copy-btn { color: #ff957c; }
+  :root:not([data-theme="light"]) .zotero-step-num { background: rgba(231, 90, 60, .16); }
+  :root:not([data-theme="light"]) .zotero-callout { --zotero-warm: #b9432d; --zotero-warm-hover: #a53622; }
+  :root:not([data-theme="light"]) .zotero-panel-status[data-kind="bad"] { color: #ff957c; }
+}
+:root[data-theme="dark"] .zotero-callout-kicker,
+:root[data-theme="dark"] .zotero-step-num,
+:root[data-theme="dark"] .zotero-copy-btn { color: #ff957c; }
+:root[data-theme="dark"] .zotero-step-num { background: rgba(231, 90, 60, .16); }
+:root[data-theme="dark"] .zotero-callout { --zotero-warm: #b9432d; --zotero-warm-hover: #a53622; }
+:root[data-theme="dark"] .zotero-panel-status[data-kind="bad"] { color: #ff957c; }
+
+@media (max-width: 760px) {
+  .zotero-callout-main { grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 11px 12px; padding: 14px; }
+  .zotero-callout-mark { width: 38px; height: 38px; border-radius: 11px; font-size: 21px; }
+  .zotero-callout-actions { grid-column: 1 / -1; justify-content: flex-start; padding-left: 50px; }
+  .zotero-connect-panel { padding: 15px 14px 14px; }
+  .zotero-steps { grid-template-columns: 1fr; gap: 12px; }
+  .zotero-steps p { font-size: 12px; }
+  .zotero-connection-grid { grid-template-columns: 1fr; }
+  .zotero-panel-foot { font-size: 11px; }
+}
+@media (max-width: 500px) {
+  .zotero-callout-actions { padding-left: 0; }
+  .zotero-callout-actions .zotero-bridge-btn { flex: 1 1 auto; }
+  .zotero-callout-copy p { font-size: 12px; }
+}

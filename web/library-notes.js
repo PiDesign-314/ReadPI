@@ -111,7 +111,7 @@
 
   async function probeHealth() {
     try {
-      const response = await fetch("/api/health", { cache: "no-store" });
+      const response = await fetch("api/health", { cache: "no-store" });
       if (!response.ok) return null;
       return await response.json();
     } catch {
@@ -142,9 +142,13 @@
   }
 
   function viewerLink(path, page) {
-    let url = `/viewer?path=${encodeURIComponent(path)}`;
+    let url = `viewer?path=${encodeURIComponent(path)}`;
     if (page) url += `&page=${encodeURIComponent(page)}`;
     return url;
+  }
+
+  function noteEditorLink(note) {
+    return `viewer?note=${encodeURIComponent(String((note && note.id) || ""))}`;
   }
 
   function noteTitle(note) {
@@ -158,6 +162,8 @@
     return String(value == null ? "" : value)
       .replace(/<!--[\s\S]*?-->/g, " ")
       .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<br\s*\/?>/gi, " ")
+      .replace(/<\/(?:p|div|li|h[1-6]|blockquote|tr|section|article)>/gi, " ")
       .replace(/<\/?[a-zA-Z][^>]*>/g, "");
   }
 
@@ -192,6 +198,17 @@
     if (!plain) return "";
     const chars = Array.from(plain);
     return chars.length > limit ? `${chars.slice(0, limit).join("")}…` : plain;
+  }
+
+  /* ``body`` is normally the plain-text mirror maintained by the server.  A
+     few older/imported records only have rich HTML; falling back to it (and
+     finally to the source quote) keeps every note card from going blank. */
+  function notePreview(note, limit) {
+    const source = sourceOf(note);
+    return summarize(note && note.body, limit)
+      || summarize(note && note.body_html, limit)
+      || summarize(source.quote, limit)
+      || "";
   }
 
   /* The backend stores epoch seconds like the rest of the app; accept ISO too
@@ -320,7 +337,7 @@
     renderStale();
 
     try {
-      await request("/api/app/restart", { method: "POST" });
+      await request("api/app/restart", { method: "POST" });
     } catch (error) {
       /* A dropped connection is expected when the old process exits; keep
          polling. An HTTP error means this backend cannot restart itself. */
@@ -366,7 +383,7 @@
     const full = !state.query && state.category === "all";
     setLoading(true);
     try {
-      const data = await request(`/api/notes${query ? `?${query}` : ""}`);
+      const data = await request(`api/notes${query ? `?${query}` : ""}`);
       const notes = Array.isArray(data.notes) ? data.notes : [];
       const categories = Array.isArray(data.categories) ? data.categories : [];
       if (seq !== state.seq) {
@@ -425,7 +442,7 @@
   async function ensureSnapshot() {
     if (state.snapshot) return;
     try {
-      const data = await request("/api/notes");
+      const data = await request("api/notes");
       state.allNotes = Array.isArray(data.notes) ? data.notes : [];
       if (Array.isArray(data.categories)) state.categories = data.categories;
       state.snapshot = true;
@@ -439,7 +456,7 @@
      the currently filtered list (or reuse the snapshot when no filter is on). */
   async function refreshAfterChange() {
     try {
-      const data = await request("/api/notes");
+      const data = await request("api/notes");
       state.allNotes = Array.isArray(data.notes) ? data.notes : [];
       state.categories = Array.isArray(data.categories) ? data.categories : [];
       state.snapshot = true;
@@ -485,6 +502,12 @@
       button.classList.toggle("on", on);
       button.setAttribute("aria-pressed", String(on));
     }
+    try {
+      const url = new URL(location.href);
+      if (notes) url.searchParams.set("view", "notes");
+      else url.searchParams.delete("view");
+      history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    } catch { /* URL sync is only a convenience */ }
     if (notes && !state.loaded && !state.loading) load();
     const top = state.scroll[next] || 0;
     requestAnimationFrame(() => window.scrollTo({ top, left: 0, behavior: "auto" }));
@@ -678,21 +701,21 @@
     card.className = "note-card";
     card.dataset.noteId = String(note.id);
 
-    const main = document.createElement("div");
-    main.className = "note-card-main";
+    const main = document.createElement("a");
+    main.className = "note-card-main note-card-open";
+    main.href = noteEditorLink(note);
+    main.setAttribute("aria-label", `打开笔记：${noteTitle(note)}`);
 
     const title = document.createElement("h4");
     title.className = "note-title";
     title.textContent = noteTitle(note);
     main.append(title);
 
-    const preview = summarize(note.body, BODY_PREVIEW);
-    if (preview) {
-      const body = document.createElement("p");
-      body.className = "note-body";
-      body.textContent = preview;
-      main.append(body);
-    }
+    const preview = notePreview(note, BODY_PREVIEW);
+    const body = document.createElement("p");
+    body.className = preview ? "note-body" : "note-body note-body-empty";
+    body.textContent = preview || "这条笔记还没有正文。打开笔记，在编辑区补充内容。";
+    main.append(body);
 
     const meta = document.createElement("div");
     meta.className = "note-meta";
@@ -731,6 +754,13 @@
 
     const actions = document.createElement("div");
     actions.className = "note-actions";
+
+    const edit = document.createElement("a");
+    edit.className = "note-act note-act-open";
+    edit.href = noteEditorLink(note);
+    edit.textContent = "打开笔记";
+    edit.setAttribute("aria-label", `打开笔记：${noteTitle(note)}`);
+    actions.append(edit);
 
     if (source.path) {
       const open = document.createElement("a");
@@ -793,7 +823,7 @@
     const name = answer.trim();
     if (!name) return;
     try {
-      const data = await request("/api/notes/categories", { method: "POST", body: { name } });
+      const data = await request("api/notes/categories", { method: "POST", body: { name } });
       if (Array.isArray(data.categories)) state.categories = data.categories;
       renderRail();
       const created = data.category;
@@ -811,7 +841,7 @@
     const name = answer.trim();
     if (!name || name === category.name) return;
     try {
-      const data = await request(`/api/notes/categories/${encodeURIComponent(category.id)}`, {
+      const data = await request(`api/notes/categories/${encodeURIComponent(category.id)}`, {
         method: "PATCH",
         body: { name },
       });
@@ -831,7 +861,7 @@
     );
     if (!confirmed) return;
     try {
-      const data = await request(`/api/notes/categories/${encodeURIComponent(category.id)}`, {
+      const data = await request(`api/notes/categories/${encodeURIComponent(category.id)}`, {
         method: "DELETE",
       });
       state.categories = Array.isArray(data.categories) ? data.categories : [];
@@ -848,7 +878,7 @@
     if (!confirmed) return;
     button.disabled = true;
     try {
-      await request(`/api/notes/${encodeURIComponent(note.id)}`, { method: "DELETE" });
+      await request(`api/notes/${encodeURIComponent(note.id)}`, { method: "DELETE" });
       toast("已删除笔记", "good");
       await refreshAfterChange();
     } catch (error) {
@@ -861,7 +891,7 @@
     const value = select.value;
     select.disabled = true;
     try {
-      await request(`/api/notes/${encodeURIComponent(note.id)}`, {
+      await request(`api/notes/${encodeURIComponent(note.id)}`, {
         method: "PATCH",
         body: { category_id: value === "" ? null : value },
       });
@@ -1012,4 +1042,7 @@
 
   /* Draw the empty rail immediately; the first switch loads real data. */
   renderRail();
+  try {
+    if (new URLSearchParams(location.search).get("view") === "notes") setView("notes");
+  } catch { /* ignore malformed URLs */ }
 })();

@@ -10,6 +10,9 @@
     providers: {},
     files: [],
     jobId: null,
+    batchId: null,
+    batch: null,
+    logJobId: "",
     cursor: 0,
     timer: null,
     running: false,
@@ -37,6 +40,10 @@
     dropZone: $("#drop-zone"),
     fileInput: $("#file-input"),
     fileList: $("#file-list"),
+    batchToolbar: $("#batch-toolbar"),
+    batchSelectAll: $("#batch-select-all"),
+    batchCount: $("#batch-count"),
+    batchItems: $("#batch-items"),
     btnChoose: $("#btn-choose"),
     langOut: $("#lang-out"),
     langIn: $("#lang-in"),
@@ -93,6 +100,7 @@
     summary: $("#summary"),
     btnStart: $("#btn-start"),
     btnCancel: $("#btn-cancel"),
+    btnRetryFailed: $("#btn-retry-failed"),
     resultCard: $("#result-card"),
     resultList: $("#result-list"),
     btnQuit: $("#btn-quit"),
@@ -132,6 +140,30 @@
     btnHeroSettings: $("#btn-hero-settings"),
     zoteroStatus: $("#zotero-status"),
     zoteroDownload: $("#zotero-download"),
+    zoteroSettingsManageWrap: $("#zotero-settings-manage-wrap"),
+    zoteroSettingsManage: $("#zotero-settings-manage"),
+    zoteroCallout: $("#zotero-callout"),
+    zoteroCalloutVersion: $("#zotero-callout-version"),
+    zoteroCalloutDownload: $("#zotero-callout-download"),
+    zoteroConnectToggle: $("#zotero-connect-toggle"),
+    zoteroConnectPanel: $("#zotero-connect-panel"),
+    zoteroConnectHost: $("#zotero-connect-host"),
+    zoteroTokenRow: $("#zotero-token-row"),
+    zoteroTokenValue: $("#zotero-token-value"),
+    zoteroTokenPlaceholder: $("#zotero-token-placeholder"),
+    zoteroGenerateToken: $("#zotero-generate-token"),
+    zoteroRevokeToken: $("#zotero-revoke-token"),
+    zoteroPairNote: $("#zotero-pair-note"),
+    zoteroPanelStatus: $("#zotero-panel-status"),
+  };
+
+  const zoteroUi = {
+    info: null,
+    force: false,
+    expanded: false,
+    code: "",
+    busy: false,
+    timer: null,
   };
 
   /* ------------------------------------------------------------- theme -- */
@@ -386,7 +418,7 @@
     syncStage();
     persistFiles();
     if (location.search || location.hash) {
-      history.replaceState(null, "", "/");
+      history.replaceState(null, "", "./");
     }
   }
 
@@ -700,29 +732,63 @@
     if (current === "custom") el.pageMode.value = "custom";
   }
 
+  function selectedFiles() {
+    return state.files.filter((file) => file.selected !== false);
+  }
+
   function renderFiles() {
     el.dropZone.classList.toggle("compact", state.files.length > 0);
     if (!state.files.length) {
       el.fileList.hidden = true;
       el.fileList.innerHTML = "";
+      if (el.batchToolbar) el.batchToolbar.hidden = true;
       return;
+    }
+    if (el.batchToolbar) el.batchToolbar.hidden = false;
+    const chosen = selectedFiles().length;
+    if (el.batchCount) {
+      el.batchCount.textContent = chosen === state.files.length
+        ? `${state.files.length} 篇待翻译`
+        : `已选 ${chosen} / ${state.files.length} 篇`;
+    }
+    if (el.batchSelectAll) {
+      el.batchSelectAll.checked = chosen > 0 && chosen === state.files.length;
+      el.batchSelectAll.indeterminate = chosen > 0 && chosen < state.files.length;
+      el.batchSelectAll.disabled = state.running;
     }
     el.fileList.hidden = false;
     el.fileList.innerHTML = state.files
-      .map(
-        (file, index) => `
-        <div class="file-row" data-path="${escapeHtml(file.path)}" style="--i:${index}">
-          <div class="file-badge">PDF</div>
+      .map((file, index) => {
+        const chosenFile = file.selected !== false;
+        return `
+        <div class="file-row${chosenFile ? "" : " unselected"}" data-path="${escapeHtml(file.path)}" style="--i:${index}">
+          <label class="file-check" title="${chosenFile ? "不翻译这篇" : "选择这篇"}">
+            <input class="file-checkbox" type="checkbox" data-path="${escapeHtml(file.path)}"
+                   ${chosenFile ? "checked" : ""} ${state.running ? "disabled" : ""}
+                   aria-label="${chosenFile ? "取消选择" : "选择"} ${escapeHtml(file.name)}">
+          </label>
+          <div class="file-badge" aria-hidden="true">${chosenFile ? String(index + 1).padStart(2, "0") : "—"}</div>
           <div class="file-body">
             <div class="file-name" title="${escapeHtml(file.path)}">${escapeHtml(file.name)}</div>
             <div class="file-meta">${file.pages ? `${file.pages} 页` : "页数未知"} · ${formatSize(file.size)}</div>
           </div>
-          <button class="file-remove" type="button" title="移除" aria-label="移除 ${escapeHtml(file.name)}">✕</button>
-        </div>`
-      )
+          <button class="file-remove" type="button" title="移除" aria-label="移除 ${escapeHtml(file.name)}"
+                  ${state.running ? "disabled" : ""}>✕</button>
+        </div>`;
+      })
       .join("");
     $$(".file-remove", el.fileList).forEach((button) => {
       button.addEventListener("click", () => removeFile(button.closest(".file-row")));
+    });
+    $$(".file-checkbox", el.fileList).forEach((input) => {
+      input.addEventListener("change", () => {
+        const file = state.files.find((item) => item.path === input.dataset.path);
+        if (!file) return;
+        file.selected = input.checked;
+        renderFiles();
+        refreshSummary();
+        persistFiles();
+      });
     });
   }
 
@@ -763,26 +829,38 @@
   }
 
   function refreshSummary() {
+    const chosen = selectedFiles();
     if (!state.files.length) {
       el.summary.textContent = "还没有添加文件";
+    } else if (!chosen.length) {
+      el.summary.textContent = "还没有勾选要翻译的 PDF";
     } else {
-      const pages = totalPages();
-      el.summary.innerHTML = `<strong>${state.files.length}</strong> 个文件${
+      const pages = chosen.reduce((sum, file) => sum + (Number(file.pages) || 0), 0);
+      const scope = chosen.length === state.files.length
+        ? `<strong>${chosen.length}</strong> 个文件`
+        : `已选 <strong>${chosen.length}</strong> / ${state.files.length} 个文件`;
+      el.summary.innerHTML = `${scope}${
         pages ? ` · 共 <strong>${pages}</strong> 页` : ""
       }`;
     }
-    el.btnStart.disabled = !state.files.length || state.running;
+    el.btnStart.disabled = !chosen.length || state.running;
+    el.btnStart.textContent = state.running
+      ? (chosen.length > 1 ? "批量翻译中…" : "翻译中…")
+      : chosen.length > 1
+        ? `批量翻译 ${chosen.length} 篇`
+        : "开始翻译";
     renderPageModeOptions();
     updateLongDocHint();
     if (state.files.length) pulse(el.summary);
   }
 
   function renderEngine(info) {
+    const publicShared = Boolean(state.boot && state.boot.public_shared);
     if (info.available) {
       el.enginePill.classList.add("ok");
       el.enginePill.classList.remove("bad");
       el.engineText.textContent = info.version ? `BabelDOC ${info.version}` : "BabelDOC 已就绪";
-      el.enginePath.textContent = info.path;
+      el.enginePath.textContent = publicShared ? "公网共享入口 · 独立访客工作区" : info.path;
     } else {
       el.enginePill.classList.add("bad");
       el.enginePill.classList.remove("ok");
@@ -889,12 +967,12 @@
     el.priceMeta.textContent = "";
     try {
       const data = refresh
-        ? await api("/api/pricing/refresh", {
+        ? await api("api/pricing/refresh", {
             method: "POST",
             body: { provider, model },
           })
         : await api(
-            `/api/pricing?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`
+            `api/pricing?provider=${encodeURIComponent(provider)}&model=${encodeURIComponent(model)}`
           );
       if (seq !== state.priceSeq) return;
       state.pricing = data;
@@ -1062,7 +1140,7 @@
       return {
         label: "已保存",
         state: "saved",
-        title: "Key 已保存在这台机器上，页面不再回显",
+        title: "Key 已保存在当前工作区，页面不再回显",
       };
     }
     if (!el.rememberKey.checked) {
@@ -1072,7 +1150,7 @@
         title: "已填写但未勾选「记住 Key」，重启应用后需要重新填写",
       };
     }
-    return { label: "已保存", state: "saved", title: "Key 已用 DPAPI 加密保存在本机" };
+    return { label: "已保存", state: "saved", title: "Key 已保存在当前工作区" };
   }
 
   function updateKeyStatus() {
@@ -1138,30 +1216,234 @@
     el.settingsClose.focus();
   }
 
-  /* Zotero add-on status: the download stays available even when the app is
-     offline, but a missing add-on build must not show a dead button. */
-  async function refreshZoteroStatus() {
-    if (!el.zoteroStatus) return;
+  /* ------------------------------------------------------------- Zotero -- *
+     A website cannot inspect local desktop add-ons. "connected" therefore
+     means this ReadPI workspace has actually heard from its Zotero plugin
+     (or the private owner flow already has its library snapshot). The card
+     disappears on that real connection, not merely on a download click. */
+  function zoteroBaseUrl() {
     try {
-      const data = await api("/api/zotero/status");
-      const plugin = (data && data.plugin) || {};
-      const available = Boolean(plugin.available);
-      const links = Number(data && data.link_count) || 0;
-      if (available) {
-        const version = plugin.version ? ` v${plugin.version}` : "";
-        el.zoteroStatus.textContent = `插件${version} 可下载 · 已在 BabelDOC 中关联 ${links} 篇`;
+      const url = new URL("./", window.location.href);
+      url.search = "";
+      url.hash = "";
+      return url.href.replace(/\/$/, "");
+    } catch {
+      return location.origin;
+    }
+  }
+
+  function setZoteroPanelStatus(message = "", kind = "") {
+    if (!el.zoteroPanelStatus) return;
+    el.zoteroPanelStatus.textContent = message;
+    if (kind) el.zoteroPanelStatus.dataset.kind = kind;
+    else delete el.zoteroPanelStatus.dataset.kind;
+  }
+
+  function renderZoteroIntegration() {
+    const data = zoteroUi.info || {};
+    const plugin = data.plugin || {};
+    const available = Boolean(plugin.available);
+    const connected = Boolean(data.connected);
+    const pairingEnabled = Boolean(data.pairing_enabled);
+    const version = plugin.version ? `v${plugin.version}` : "";
+    const count = Number(data.token_count) || 0;
+    const maxTokens = Number(data.max_tokens) || 5;
+
+    const showCallout = available && (!connected || zoteroUi.force);
+    if (el.zoteroCallout) el.zoteroCallout.hidden = !showCallout;
+    if (el.zoteroCalloutVersion) {
+      el.zoteroCalloutVersion.textContent = available
+        ? `ReadPI 插件 ${version}${connected && zoteroUi.force ? " · 已连接" : ""}`
+        : "插件安装包暂不可用";
+    }
+    if (el.zoteroCalloutDownload) el.zoteroCalloutDownload.hidden = !available;
+    if (el.zoteroConnectToggle) {
+      el.zoteroConnectToggle.hidden = !pairingEnabled;
+      el.zoteroConnectToggle.textContent = connected
+        ? "管理 Zotero 连接"
+        : data.paired
+          ? "继续连接 Zotero"
+          : "已安装？连接当前工作区";
+      el.zoteroConnectToggle.setAttribute(
+        "aria-expanded",
+        String(Boolean(zoteroUi.expanded && showCallout && pairingEnabled))
+      );
+    }
+    if (el.zoteroConnectPanel) {
+      el.zoteroConnectPanel.hidden = !(showCallout && pairingEnabled && zoteroUi.expanded);
+    }
+    if (el.zoteroConnectHost) el.zoteroConnectHost.textContent = zoteroBaseUrl();
+    if (el.zoteroGenerateToken) {
+      el.zoteroGenerateToken.disabled = zoteroUi.busy || count >= maxTokens;
+      el.zoteroGenerateToken.textContent = zoteroUi.busy
+        ? "正在生成…"
+        : count >= maxTokens
+          ? "连接码已达上限"
+          : count > 0
+            ? "生成新的连接码"
+            : "生成连接码";
+    }
+    if (el.zoteroRevokeToken) {
+      el.zoteroRevokeToken.hidden = !data.paired;
+      el.zoteroRevokeToken.disabled = zoteroUi.busy;
+    }
+    if (el.zoteroPairNote) {
+      el.zoteroPairNote.textContent = count > 0
+        ? `当前工作区有 ${count}/${maxTokens} 个连接码；旧连接码在重置前仍可用。`
+        : pairingEnabled
+          ? "一个连接码对应一台电脑，只为当前工作区授权。"
+          : "";
+    }
+    if (el.zoteroTokenRow) el.zoteroTokenRow.hidden = !zoteroUi.code;
+    if (el.zoteroTokenValue && zoteroUi.code) el.zoteroTokenValue.textContent = zoteroUi.code;
+    if (el.zoteroTokenPlaceholder) {
+      el.zoteroTokenPlaceholder.hidden = Boolean(zoteroUi.code);
+      el.zoteroTokenPlaceholder.textContent = data.paired
+        ? "当前工作区已有连接码。为安全起见不会再次显示；遗失时请生成新的或断开全部后重连。"
+        : "点击下方按钮生成 · 一个连接码对应一台电脑";
+    }
+
+    if (el.zoteroStatus) {
+      if (!zoteroUi.info) {
+        el.zoteroStatus.textContent = "无法读取 Zotero 集成状态";
+      } else if (!available) {
+        el.zoteroStatus.textContent = "插件安装包缺失，请重新安装或更新 ReadPI";
+      } else if (connected) {
+        const linked = Number(data.link_count) || 0;
+        el.zoteroStatus.textContent = `插件 ${version} 已连接${linked ? ` · 已关联 ${linked} 篇` : ""}`;
+      } else if (data.paired) {
+        el.zoteroStatus.textContent = `已生成 ${count} 个连接码，等待 Zotero 插件连接当前工作区`;
       } else {
-        el.zoteroStatus.textContent = "插件文件缺失，请重新安装 ReadPI";
+        el.zoteroStatus.textContent = `插件 ${version} 可下载 · 尚未连接当前工作区`;
       }
-      if (el.zoteroDownload) {
-        el.zoteroDownload.hidden = !available;
-        if (plugin.version) {
-          el.zoteroDownload.download = `babeldoc-zotero-${plugin.version}.xpi`;
-        }
+    }
+    if (el.zoteroDownload) {
+      el.zoteroDownload.hidden = !available;
+      el.zoteroDownload.textContent = connected ? "下载 / 更新插件" : "下载插件";
+      if (version) el.zoteroDownload.download = `babeldoc-zotero-${plugin.version}.xpi`;
+    }
+    if (el.zoteroSettingsManageWrap) {
+      el.zoteroSettingsManageWrap.hidden = !pairingEnabled || !available;
+    }
+    if (el.zoteroSettingsManage) {
+      el.zoteroSettingsManage.textContent = connected
+        ? "连接另一台电脑 / 管理 Zotero 连接"
+        : data.paired
+          ? "继续连接 Zotero / 管理连接码"
+          : "已安装 Zotero 插件？生成连接码";
+    }
+  }
+
+  async function refreshZoteroIntegration(options = {}) {
+    try {
+      const data = await api("api/zotero/integration");
+      zoteroUi.info = data && typeof data === "object" ? data : null;
+      renderZoteroIntegration();
+      return zoteroUi.info;
+    } catch (error) {
+      if (!options.quiet) {
+        if (el.zoteroStatus) el.zoteroStatus.textContent = `无法读取集成状态：${error.message}`;
+        setZoteroPanelStatus(`无法读取 Zotero 连接状态：${error.message}`, "bad");
+      }
+      return null;
+    }
+  }
+
+  /* Kept for existing callers: settings opening refreshes the same public-safe
+     summary used by the homepage card instead of the owner-only debug status. */
+  function refreshZoteroStatus() {
+    return refreshZoteroIntegration({ quiet: false });
+  }
+
+  function toggleZoteroPanel(forceOpen = false) {
+    const opening = forceOpen === true ? true : !zoteroUi.expanded;
+    zoteroUi.expanded = opening;
+    if (opening && zoteroUi.info && zoteroUi.info.connected) zoteroUi.force = true;
+    if (!opening && zoteroUi.info && zoteroUi.info.connected) zoteroUi.force = false;
+    renderZoteroIntegration();
+  }
+
+  async function copyZoteroText(text) {
+    if (!text) throw new Error("没有可复制的内容");
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch {
+        /* fall back to a temporary selection for older/non-secure contexts */
+      }
+    }
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    area.style.pointerEvents = "none";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand && document.execCommand("copy");
+    area.remove();
+    if (!ok) throw new Error("浏览器不允许自动复制，请手动选中复制");
+  }
+
+  async function generateZoteroToken() {
+    if (zoteroUi.busy) return;
+    zoteroUi.busy = true;
+    renderZoteroIntegration();
+    setZoteroPanelStatus("正在为当前工作区生成连接码…");
+    try {
+      const result = await api("api/zotero/pair", { method: "POST", body: {} });
+      if (!result || !result.token) throw new Error("服务器没有返回连接码");
+      zoteroUi.code = result.token;
+      zoteroUi.busy = false;
+      await refreshZoteroIntegration({ quiet: true });
+      setZoteroPanelStatus("连接码已生成。把它粘贴到 Zotero 的 ReadPI 设置并点「检测」。", "good");
+      try {
+        await copyZoteroText(result.token);
+        setZoteroPanelStatus("连接码已生成并复制。请在 Zotero 设置 → ReadPI 中粘贴，然后点「检测」。", "good");
+      } catch {
+        setZoteroPanelStatus("连接码已生成。点击连接码右侧的「复制」，粘贴到 Zotero 设置 → ReadPI。", "good");
       }
     } catch (error) {
-      el.zoteroStatus.textContent = `无法读取集成状态：${error.message}`;
-      if (el.zoteroDownload) el.zoteroDownload.hidden = true;
+      zoteroUi.busy = false;
+      renderZoteroIntegration();
+      setZoteroPanelStatus(`生成失败：${error.message}`, "bad");
+      toast(`生成 Zotero 连接码失败：${error.message}`, "bad");
+    }
+  }
+
+  async function revokeZoteroTokens() {
+    if (zoteroUi.busy) return;
+    if (!confirm("断开当前工作区的全部 Zotero 连接？已连接的电脑需要新的连接码才能继续。")) return;
+    zoteroUi.busy = true;
+    renderZoteroIntegration();
+    setZoteroPanelStatus("正在断开 Zotero 连接…");
+    try {
+      const result = await api("api/zotero/pair/revoke", { method: "POST", body: {} });
+      zoteroUi.code = "";
+      zoteroUi.busy = false;
+      zoteroUi.force = true;
+      await refreshZoteroIntegration({ quiet: true });
+      setZoteroPanelStatus(`已断开 ${Number(result && result.removed) || 0} 个连接码；需要时请重新生成。`, "good");
+      toast("已断开当前工作区的 Zotero 连接", "good");
+    } catch (error) {
+      zoteroUi.busy = false;
+      renderZoteroIntegration();
+      setZoteroPanelStatus(`断开失败：${error.message}`, "bad");
+    }
+  }
+
+  function manageZoteroConnections() {
+    closeSettingsSheet();
+    zoteroUi.force = true;
+    zoteroUi.expanded = true;
+    renderZoteroIntegration();
+    if (el.zoteroCallout) {
+      el.zoteroCallout.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        block: "center",
+      });
+      if (el.zoteroConnectToggle) el.zoteroConnectToggle.focus({ preventScroll: true });
     }
   }
 
@@ -1176,7 +1458,7 @@
     clearTimeout(state.saveTimer);
     state.saveTimer = setTimeout(async () => {
       try {
-        const result = await api("/api/settings", { method: "POST", body: collectSettings() });
+        const result = await api("api/settings", { method: "POST", body: collectSettings() });
         if (result && result.settings && result.settings.providers) {
           state.providers = result.settings.providers;
         }
@@ -1209,7 +1491,7 @@
       if (!item || !item.path) continue;
       if (state.files.some((file) => file.path === item.path)) continue;
       if (!/\.pdf$/i.test(item.path)) continue;
-      state.files.push(item);
+      state.files.push({ ...item, selected: true });
       added += 1;
     }
     if (added) {
@@ -1231,7 +1513,10 @@
     try {
       sessionStorage.setItem(
         FILE_KEY,
-        JSON.stringify(state.files.map((file) => file.path))
+        JSON.stringify(state.files.map((file) => ({
+          path: file.path,
+          selected: file.selected !== false,
+        })))
       );
     } catch {
       /* storage may be unavailable — restoring is only a convenience */
@@ -1241,18 +1526,31 @@
   async function restoreFiles() {
     if (state.files.length) return;
     let paths = [];
+    const selectedByPath = new Map();
     try {
       const raw = JSON.parse(sessionStorage.getItem(FILE_KEY) || "[]");
-      if (Array.isArray(raw)) paths = raw.filter((item) => typeof item === "string");
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          if (typeof item === "string") {
+            paths.push(item);
+          } else if (item && typeof item.path === "string") {
+            paths.push(item.path);
+            selectedByPath.set(item.path, item.selected !== false);
+          }
+        }
+      }
     } catch {
       return;
     }
     if (!paths.length) return;
     try {
-      const result = await api("/api/inspect", { method: "POST", body: { paths } });
+      const result = await api("api/inspect", { method: "POST", body: { paths } });
       const files = result.files || [];
       if (!files.length) return;
-      state.files = files;
+      state.files = files.map((file) => ({
+        ...file,
+        selected: selectedByPath.has(file.path) ? selectedByPath.get(file.path) !== false : true,
+      }));
       renderFiles();
       refreshSummary();
       syncStage();
@@ -1285,7 +1583,7 @@
     let files = [];
     if (path) {
       try {
-        const result = await api("/api/inspect", { method: "POST", body: { paths: [path] } });
+        const result = await api("api/inspect", { method: "POST", body: { paths: [path] } });
         files = Array.isArray(result && result.files) ? result.files : [];
       } catch {
         files = [];
@@ -1297,7 +1595,7 @@
     }
 
     /* Replace the restored session selection: the handed-over PDF wins. */
-    state.files = files;
+    state.files = files.map((file) => ({ ...file, selected: true }));
     /* The file was already chosen elsewhere, so reveal the work stage without
        the entry fade and keep the focus on 开始翻译. */
     showStage("work", { animate: false, force: true });
@@ -1316,7 +1614,7 @@
 
   async function pickFiles() {
     try {
-      const result = await api("/api/pick", { method: "POST", body: { mode: "files" } });
+      const result = await api("api/pick", { method: "POST", body: { mode: "files" } });
       const added = addFiles(result.files || []);
       if (!added && (result.files || []).length === 0) {
         /* user cancelled the dialog — stay quiet */
@@ -1335,7 +1633,7 @@
     const form = new FormData();
     pdfs.forEach((file) => form.append("files", file, file.name));
     try {
-      const result = await api("/api/upload", { method: "POST", body: form });
+      const result = await api("api/upload", { method: "POST", body: form });
       addFiles(result.files || []);
     } catch (error) {
       toast(error.message, "bad");
@@ -1424,7 +1722,7 @@
 
   async function chooseOutputDir() {
     try {
-      const result = await api("/api/pick", { method: "POST", body: { mode: "dir" } });
+      const result = await api("api/pick", { method: "POST", body: { mode: "dir" } });
       if (result.paths && result.paths.length) {
         el.outputDir.value = result.paths[0];
         scheduleSave();
@@ -1438,7 +1736,7 @@
     el.testResult.textContent = "正在测试…";
     el.testResult.className = "test-result";
     try {
-      const result = await api("/api/test-connection", {
+      const result = await api("api/test-connection", {
         method: "POST",
         body: {
           provider: el.provider.value,
@@ -1463,10 +1761,11 @@
   /* ---------------------------------------------------------------- jobs -- */
   function setRunning(running) {
     state.running = running;
-    el.btnStart.disabled = running || !state.files.length;
-    el.btnStart.textContent = running ? "翻译中…" : "开始翻译";
     el.btnCancel.hidden = !running;
+    if (running && el.btnRetryFailed) el.btnRetryFailed.hidden = true;
     el.progressBlock.hidden = !running && !state.jobId;
+    renderFiles();
+    refreshSummary();
   }
 
   function applyJob(job) {
@@ -1584,6 +1883,7 @@
     } else if (usage.total_tokens) {
       html += ' · <span class="muted">该模型未匹配到价格，可在设置中开启手动覆盖</span>';
     }
+    html += ' · <a class="usage-ledger-link" href="billing">查看账单</a>';
     el.usageLine.innerHTML = html;
     el.usageLine.hidden = false;
   }
@@ -1666,10 +1966,10 @@
       button.addEventListener("click", () => {
         const item = results[Number(button.dataset.open)];
         if (/\.pdf$/i.test(item.name)) {
-          location.href = `/viewer?from=app&path=${encodeURIComponent(item.path)}`;
+          location.href = `viewer?from=app&path=${encodeURIComponent(item.path)}`;
           return;
         }
-        api("/api/open", { method: "POST", body: { path: item.path } }).catch((error) =>
+        api("api/open", { method: "POST", body: { path: item.path } }).catch((error) =>
           toast(error.message, "bad")
         );
       });
@@ -1677,7 +1977,7 @@
     $$("[data-reveal]", el.resultList).forEach((button) => {
       button.addEventListener("click", () => {
         const item = results[Number(button.dataset.reveal)];
-        api("/api/open", { method: "POST", body: { path: item.path } }).catch((error) =>
+        api("api/open", { method: "POST", body: { path: item.path } }).catch((error) =>
           toast(error.message, "bad")
         );
       });
@@ -1703,10 +2003,107 @@
     void startJob();
   }
 
+  const BATCH_TERMINAL = new Set(["succeeded", "failed", "cancelled", "partial"]);
+  const BATCH_ITEM_LABELS = {
+    queued: "等待中", running: "翻译中", succeeded: "完成", failed: "失败", cancelled: "已取消",
+  };
+
+  function activeBatchItem(batch) {
+    const items = (batch && batch.items) || [];
+    return items.find((item) => item.status === "running") || null;
+  }
+
+  function renderBatchItems(batch) {
+    const items = batch.items || [];
+    if (!el.batchItems) return;
+    if (items.length < 2) {
+      el.batchItems.hidden = true;
+      el.batchItems.innerHTML = "";
+      return;
+    }
+    el.batchItems.hidden = false;
+    el.batchItems.innerHTML = items
+      .map((item) => {
+        const status = item.status || "queued";
+        const percent = status === "succeeded" ? 100 : Math.max(0, Math.min(100, Number(item.progress) || 0));
+        let note = "";
+        if (status === "running") note = `${Math.round(percent)}% · ${item.stage || "处理中"}`;
+        else if (status === "succeeded") {
+          const cost = item.cost && item.cost.known ? ` · ${formatMoney(item.cost)}` : "";
+          note = `${item.result_count || 0} 个结果${cost}`;
+        } else if (status === "failed") note = item.error || "翻译失败，可重试";
+        else if (status === "cancelled") note = "已取消";
+        else note = "等待前一篇完成";
+        return `<div class="batch-item" data-status="${escapeHtml(status)}">
+          <span class="batch-item-no">${String(item.index + 1).padStart(2, "0")}</span>
+          <div class="batch-item-main">
+            <div class="batch-item-top">
+              <strong title="${escapeHtml(item.name || "")}">${escapeHtml(item.name || "未命名 PDF")}</strong>
+              <span class="batch-item-badge">${escapeHtml(BATCH_ITEM_LABELS[status] || status)}</span>
+            </div>
+            <div class="batch-item-track" aria-hidden="true"><i style="width:${percent}%"></i></div>
+            <p class="batch-item-note">${escapeHtml(note)}</p>
+          </div>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function renderBatch(batch) {
+    if (!batch) return;
+    const items = batch.items || [];
+    const total = Number(batch.total) || items.length;
+    const done = Number(batch.done) || 0;
+    const active = activeBatchItem(batch);
+    const progress = Math.max(0, Math.min(100, Number(batch.progress) || 0));
+    const terminal = BATCH_TERMINAL.has(batch.status);
+    el.percent.textContent = `${Math.round(progress)}%`;
+    if (el.progressFill) el.progressFill.style.width = `${progress}%`;
+    el.jobCard.dataset.state =
+      batch.status === "succeeded" ? "done"
+        : batch.status === "failed" || batch.status === "partial" ? "failed"
+          : batch.status === "cancelled" ? "cancelled" : "running";
+
+    const pages = selectedFiles().reduce((sum, file) => sum + (Number(file.pages) || 0), 0);
+    if (total > 1) {
+      if (active) el.jobName.textContent = `第 ${Number(batch.current_index) + 1} / ${total} 篇 · ${active.name}`;
+      else if (batch.status === "succeeded") el.jobName.textContent = `${total} 篇全部完成`;
+      else if (batch.status === "cancelled") el.jobName.textContent = `已取消 · 已处理 ${done} / ${total} 篇`;
+      else el.jobName.textContent = `${total} 篇批量翻译`;
+      const bits = [`${done} / ${total} 篇已处理`];
+      if (batch.failed) bits.push(`${batch.failed} 篇失败`);
+      if (pages) bits.push(`共 ${pages} 页`);
+      el.jobMeta.textContent = bits.join(" · ");
+      el.jobName.title = items.map((item) => item.name || "").join("\n");
+    } else {
+      const one = items[0] || {};
+      const singleName = one.name || (state.files[0] && state.files[0].name) || "PDF";
+      el.jobName.textContent = singleName;
+      el.jobName.title = singleName;
+      const file = state.files.find((entry) => entry.path === one.path) || state.files[0];
+      const bits = [];
+      if (file && file.size) bits.push(formatSize(file.size));
+      if (file && file.pages) bits.push(`${file.pages} 页`);
+      el.jobMeta.textContent = bits.join(" · ");
+    }
+    el.jobNote.textContent = batch.elapsed_seconds
+      ? `${terminal ? "用时" : "已用"} ${formatDuration(batch.elapsed_seconds)}`
+      : "刚刚开始";
+    el.stage.textContent = active
+      ? (active.stage || "运行中")
+      : batch.status === "succeeded" ? (total > 1 ? "批量翻译完成" : "翻译完成")
+        : batch.status === "partial" ? `完成 ${batch.succeeded} 篇，失败 ${batch.failed} 篇`
+          : batch.status === "cancelled" ? "已取消"
+            : batch.status === "failed" ? "翻译失败" : "准备下一篇";
+    renderUsage({ usage: batch.usage || {}, cost: batch.cost || {} });
+    renderBatchItems(batch);
+  }
+
   async function startJob() {
     if (state.running) return;
-    if (!state.files.length) {
-      toast("请先添加 PDF 文件", "bad");
+    const chosen = selectedFiles();
+    if (!chosen.length) {
+      toast("请先勾选要翻译的 PDF", "bad");
       return;
     }
     if (!el.model.value.trim()) {
@@ -1725,32 +2122,96 @@
 
     const payload = {
       ...collectSettings(),
-      files: state.files.map((file) => file.path),
+      files: chosen.map((file) => file.path),
     };
+    const typedKey = el.apiKey.value.trim();
+    if (typedKey) payload.api_key = typedKey;
 
     try {
-      await api("/api/settings", { method: "POST", body: collectSettings() });
-      const result = await api("/api/jobs", { method: "POST", body: payload });
-      state.jobId = result.job.id;
-      localStorage.setItem("readpi-active-job", state.jobId);
+      await api("api/settings", { method: "POST", body: collectSettings() });
+      const result = await api("api/batches", { method: "POST", body: payload });
+      const batch = result.batch;
+      state.batch = batch;
+      state.batchId = batch.id;
+      state.jobId = batch.current_job_id || "";
+      state.logJobId = "";
       state.cursor = 0;
+      if (state.jobId) localStorage.setItem("readpi-active-job", state.jobId);
       el.log.textContent = "";
       el.usageLine.hidden = true;
       el.resultCard.hidden = true;
       el.jobCard.dataset.state = "running";
       if (el.progressFill) el.progressFill.style.width = "0%";
       el.progressBlock.hidden = false;
+      if (el.btnRetryFailed) el.btnRetryFailed.hidden = true;
       setRunning(true);
-      poll();
+      renderBatch(batch);
+      pollBatch();
     } catch (error) {
       toast(error.message, "bad");
     }
   }
 
+  async function pollBatch() {
+    if (!state.batchId) return;
+    try {
+      const data = await api(`api/batches/${encodeURIComponent(state.batchId)}`);
+      const batch = data.batch;
+      if (!batch) throw new Error("批量任务不存在");
+      state.batch = batch;
+      renderBatch(batch);
+      const activeJob = batch.current_job_id || "";
+      if (activeJob) {
+        if (activeJob !== state.logJobId) {
+          state.logJobId = activeJob;
+          state.jobId = activeJob;
+          state.cursor = 0;
+        }
+        try {
+          const job = await api(`api/jobs/${encodeURIComponent(activeJob)}?cursor=${state.cursor}`);
+          state.cursor = Number(job.cursor) || 0;
+          if (job.logs && job.logs.length) {
+            el.log.textContent += job.logs.join("\n") + "\n";
+            el.log.scrollTop = el.log.scrollHeight;
+          }
+        } catch {
+          /* The batch snapshot already carries the user-facing stage. */
+        }
+      }
+      if (BATCH_TERMINAL.has(batch.status)) {
+        finishBatch(batch);
+        return;
+      }
+      state.timer = setTimeout(pollBatch, 700);
+    } catch (error) {
+      toast(`批量任务状态获取失败：${error.message}`, "bad");
+      state.timer = setTimeout(pollBatch, 2000);
+    }
+  }
+
+  async function resumeBatch(batch) {
+    state.batch = batch;
+    state.batchId = batch.id;
+    state.jobId = batch.current_job_id || "";
+    state.logJobId = "";
+    state.cursor = 0;
+    el.log.textContent = "";
+    el.usageLine.hidden = true;
+    el.resultCard.hidden = true;
+    el.progressBlock.hidden = false;
+    showStage("work", { animate: false });
+    const terminal = BATCH_TERMINAL.has(batch.status);
+    if (batch.current_job_id) localStorage.setItem("readpi-active-job", batch.current_job_id);
+    setRunning(!terminal);
+    renderBatch(batch);
+    if (terminal) finishBatch(batch);
+    else pollBatch();
+  }
+
   async function poll() {
     if (!state.jobId) return;
     try {
-      const job = await api(`/api/jobs/${state.jobId}?cursor=${state.cursor}`);
+      const job = await api(`api/jobs/${state.jobId}?cursor=${state.cursor}`);
       state.cursor = job.cursor;
       applyJob(job);
       if (["succeeded", "failed", "cancelled"].includes(job.status)) {
@@ -1769,7 +2230,22 @@
     let jobId = params.get("job");
     if (!jobId && !params.has("prepare") && !params.has("file")) {
       try {
-        const current = await api("/api/jobs/current");
+        const data = await api("api/batches/current");
+        const batch = data && data.batch;
+        if (batch && !BATCH_TERMINAL.has(batch.status)) {
+          history.replaceState(
+            null,
+            "",
+            batch.current_job_id ? `./?job=${encodeURIComponent(batch.current_job_id)}${location.hash}` : `./${location.hash}`
+          );
+          await resumeBatch(batch);
+          return;
+        }
+      } catch {
+        /* batch endpoint may be absent on an older server; fall through */
+      }
+      try {
+        const current = await api("api/jobs/current");
         const active = current && current.job;
         if (
           active &&
@@ -1780,7 +2256,7 @@
           history.replaceState(
             null,
             "",
-            `/?job=${encodeURIComponent(jobId)}${location.hash}`
+            `./?job=${encodeURIComponent(jobId)}${location.hash}`
           );
         }
       } catch {
@@ -1789,7 +2265,14 @@
     }
     if (!jobId) return;
     try {
-      const job = await api(`/api/jobs/${encodeURIComponent(jobId)}?cursor=0`);
+      const job = await api(`api/jobs/${encodeURIComponent(jobId)}?cursor=0`);
+      if (job.batch_id) {
+        const data = await api(`api/batches/${encodeURIComponent(job.batch_id)}`);
+        if (data && data.batch) {
+          await resumeBatch(data.batch);
+          return;
+        }
+      }
       state.jobId = jobId;
       if (!['succeeded', 'failed', 'cancelled'].includes(job.status)) {
         localStorage.setItem("readpi-active-job", jobId);
@@ -1833,10 +2316,66 @@
     }
   }
 
+  function finishBatch(batch) {
+    clearTimeout(state.timer);
+    state.timer = null;
+    setRunning(false);
+    renderBatch(batch);
+    const total = Number(batch.total) || (batch.items || []).length;
+    const failed = Number(batch.failed) || 0;
+    if (batch.status === "succeeded") {
+      el.jobCard.dataset.state = "done";
+      el.percent.textContent = "100%";
+      el.stage.textContent = total > 1 ? "批量翻译完成" : "翻译完成";
+      toast(total > 1 ? `批量翻译完成，共 ${total} 篇` : "翻译完成", "good");
+      renderResults(batch.results || []);
+    } else if (batch.status === "cancelled") {
+      el.jobCard.dataset.state = "cancelled";
+      el.stage.textContent = "已取消";
+      toast("批量任务已取消");
+    } else {
+      el.jobCard.dataset.state = "failed";
+      el.stage.textContent = batch.status === "partial"
+        ? `完成 ${batch.succeeded || 0} 篇，失败 ${failed} 篇`
+        : "翻译失败";
+      const reason = (batch.items || []).find((item) => item.status === "failed" && item.error);
+      toast(reason ? `部分翻译失败：${reason.error}` : "翻译失败，请查看日志", "bad");
+      if (batch.results && batch.results.length) renderResults(batch.results);
+      if (!el.log.hidden) el.log.scrollTop = el.log.scrollHeight;
+    }
+    if (el.btnRetryFailed) el.btnRetryFailed.hidden = !(failed > 0 && !state.running);
+  }
+
+  function retryFailedBatch() {
+    if (state.running || !state.batch) return;
+    const failedPaths = new Set(
+      (state.batch.items || []).filter((item) => item.status === "failed").map((item) => item.path)
+    );
+    if (!failedPaths.size) return;
+    state.files.forEach((file) => { file.selected = failedPaths.has(file.path); });
+    if (!selectedFiles().length) {
+      toast("失败的文件已不在列表里，请重新添加后再翻译", "bad");
+      return;
+    }
+    renderFiles();
+    refreshSummary();
+    persistFiles();
+    toast(`已选中 ${failedPaths.size} 篇失败的文件，正在重试…`, "good");
+    void startJob();
+  }
+
   async function cancelJob() {
+    if (state.batchId) {
+      try {
+        await api(`api/batches/${encodeURIComponent(state.batchId)}/cancel`, { method: "POST" });
+      } catch (error) {
+        toast(error.message, "bad");
+      }
+      return;
+    }
     if (!state.jobId) return;
     try {
-      await api(`/api/jobs/${state.jobId}/cancel`, { method: "POST" });
+      await api(`api/jobs/${state.jobId}/cancel`, { method: "POST" });
     } catch (error) {
       toast(error.message, "bad");
     }
@@ -1844,7 +2383,7 @@
 
   /* ----------------------------------------------------------- glossaries -- */
   async function loadGlossaries() {
-    const result = await api("/api/glossaries");
+    const result = await api("api/glossaries");
     state.glossaries = result.glossaries || [];
     renderGlossarySelect();
     renderGlossaryList();
@@ -1853,7 +2392,7 @@
   /* ------------------------------------------------------------ presets -- */
   async function loadPresets() {
     try {
-      const data = await api("/api/presets");
+      const data = await api("api/presets");
       renderPresets(data.presets || []);
     } catch (error) {
       el.presetList.innerHTML = `<p class="hint">预设读取失败：${escapeHtml(error.message)}</p>`;
@@ -1886,7 +2425,7 @@
 
   async function installPreset(id) {
     try {
-      const result = await api("/api/presets/install", { method: "POST", body: { id } });
+      const result = await api("api/presets/install", { method: "POST", body: { id } });
       state.glossaries = result.glossaries || state.glossaries;
       renderGlossarySelect();
       renderGlossaryList();
@@ -1927,7 +2466,7 @@
 
   async function editGlossary(item) {
     try {
-      const detail = await api(`/api/glossaries/${encodeURIComponent(item.id)}`);
+      const detail = await api(`api/glossaries/${encodeURIComponent(item.id)}`);
       el.glossaryName.value = detail.name;
       el.glossaryEntries.value = (detail.entries || [])
         .map((entry) => `${entry.source}\t${entry.target}`)
@@ -1941,7 +2480,7 @@
   async function deleteGlossary(item) {
     if (!confirm(`删除术语库「${item.name}」？此操作不可撤销。`)) return;
     try {
-      await api(`/api/glossaries/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      await api(`api/glossaries/${encodeURIComponent(item.id)}`, { method: "DELETE" });
       await loadGlossaries();
       toast("已删除术语库", "good");
     } catch (error) {
@@ -1978,7 +2517,7 @@
       return;
     }
     try {
-      const result = await api("/api/glossaries", { method: "POST", body: { name, entries } });
+      const result = await api("api/glossaries", { method: "POST", body: { name, entries } });
       await loadGlossaries();
       el.glossary.value = result.id;
       scheduleSave();
@@ -1993,7 +2532,7 @@
     const form = new FormData();
     form.append("file", file, file.name);
     try {
-      const result = await api("/api/glossaries/import", { method: "POST", body: form });
+      const result = await api("api/glossaries/import", { method: "POST", body: form });
       await loadGlossaries();
       el.glossary.value = result.id;
       scheduleSave();
@@ -2030,6 +2569,36 @@
     bindHelpTips();
     if (el.btnSettingsEntry) el.btnSettingsEntry.addEventListener("click", openSettingsSheet);
     if (el.btnHeroSettings) el.btnHeroSettings.addEventListener("click", openSettingsSheet);
+    if (el.zoteroConnectToggle) {
+      el.zoteroConnectToggle.addEventListener("click", () => toggleZoteroPanel());
+    }
+    if (el.zoteroGenerateToken) {
+      el.zoteroGenerateToken.addEventListener("click", () => { void generateZoteroToken(); });
+    }
+    if (el.zoteroRevokeToken) {
+      el.zoteroRevokeToken.addEventListener("click", () => { void revokeZoteroTokens(); });
+    }
+    if (el.zoteroSettingsManage) {
+      el.zoteroSettingsManage.addEventListener("click", manageZoteroConnections);
+    }
+    if (el.zoteroCallout) {
+      el.zoteroCallout.addEventListener("click", async (event) => {
+        const button = event.target.closest("[data-zotero-copy]");
+        if (!button) return;
+        const source = document.getElementById(button.dataset.zoteroCopy || "");
+        const text = source ? String(source.textContent || "").trim() : "";
+        if (!text) return;
+        const label = button.textContent;
+        try {
+          await copyZoteroText(text);
+          button.textContent = "已复制";
+          toast(button.dataset.zoteroCopy === "zotero-token-value" ? "已复制连接码" : "已复制服务器地址", "good");
+          setTimeout(() => { button.textContent = label; }, 1500);
+        } catch (error) {
+          toast(error.message, "bad");
+        }
+      });
+    }
     el.btnChoose.addEventListener("click", (event) => {
       event.stopPropagation();
       pickFiles();
@@ -2165,6 +2734,19 @@
     el.btnTest.addEventListener("click", testConnection);
     el.btnStart.addEventListener("click", startJob);
     el.btnCancel.addEventListener("click", cancelJob);
+    if (el.btnRetryFailed) el.btnRetryFailed.addEventListener("click", retryFailedBatch);
+    if (el.batchSelectAll) {
+      el.batchSelectAll.addEventListener("change", () => {
+        if (state.running) {
+          el.batchSelectAll.checked = false;
+          return;
+        }
+        for (const file of state.files) file.selected = el.batchSelectAll.checked;
+        renderFiles();
+        refreshSummary();
+        persistFiles();
+      });
+    }
 
     el.btnAdvanced.addEventListener("click", () => {
       const expanded = el.btnAdvanced.getAttribute("aria-expanded") === "true";
@@ -2190,7 +2772,7 @@
     el.btnQuit.addEventListener("click", async () => {
       if (state.running && !confirm("翻译仍在进行，退出会中断任务。确定退出吗？")) return;
       try {
-        await api("/api/quit", { method: "POST" });
+        await api("api/quit", { method: "POST" });
       } catch {
         /* server exits before replying sometimes */
       }
@@ -2208,10 +2790,16 @@
   async function boot() {
     applyTheme(initialTheme());
     try {
-      const data = await api("/api/bootstrap");
+      const data = await api("api/bootstrap");
       state.boot = data;
+      if (data.public_shared) {
+        const badgeText = $("#hero-badge-text");
+        if (badgeText) badgeText.textContent = "公网共享版 · 请使用自己的 API 密钥";
+        if (el.btnQuit) el.btnQuit.hidden = true;
+      }
       state.providers = (data.settings && data.settings.providers) || {};
       state.glossaries = data.glossaries || [];
+      await refreshZoteroIntegration({ quiet: true });
 
       renderLanguages();
       renderProviders();
@@ -2229,6 +2817,15 @@
         el.stageEntry.classList.add("stage-enter");
         clearTimeout(entranceTimer);
         entranceTimer = setTimeout(() => el.stageEntry.classList.remove("stage-enter"), ENTRANCE_MS);
+      }
+      if (!zoteroUi.timer) {
+        zoteroUi.timer = setInterval(() => {
+          // Only poll while the install prompt is visible: once connected the
+          // normal owner/desktop UI should cost nothing and make no prompt.
+          if (!document.hidden && el.zoteroCallout && !el.zoteroCallout.hidden) {
+            void refreshZoteroIntegration({ quiet: true });
+          }
+        }, 12000);
       }
     } catch (error) {
       toast(`初始化失败：${error.message}`, "bad");

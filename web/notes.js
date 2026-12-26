@@ -695,6 +695,21 @@
   }
 
   /* ---------------------------------------------------------------- list -- */
+  function noteListPreview(note, limit = 92) {
+    let text = String((note && note.body) || "").replace(/\s+/g, " ").trim();
+    if (!text && note && note.body_html) {
+      const box = document.createElement("div");
+      box.innerHTML = sanitizeHtml(note.body_html);
+      text = String(box.textContent || "").replace(/\s+/g, " ").trim();
+    }
+    if (!text && note && note.source && note.source.quote) {
+      text = String(note.source.quote).replace(/\s+/g, " ").trim();
+    }
+    if (!text) return "";
+    const chars = Array.from(text);
+    return chars.length > limit ? `${chars.slice(0, limit).join("")}…` : text;
+  }
+
   function renderList() {
     if (!el.items) return;
     el.items.textContent = "";
@@ -717,6 +732,10 @@
       const title = document.createElement("span");
       title.className = "rn-card-title";
       title.textContent = note.title || "无标题笔记";
+      const previewText = noteListPreview(note);
+      const preview = document.createElement("span");
+      preview.className = `rn-card-preview${previewText ? "" : " empty"}`;
+      preview.textContent = previewText || "还没有正文，点击开始编辑。";
       const meta = document.createElement("span");
       meta.className = "rn-card-meta";
       const bits = [];
@@ -728,7 +747,7 @@
       const updated = formatTime(note.updated);
       if (updated) bits.push(updated);
       meta.textContent = bits.filter(Boolean).join(" · ");
-      card.append(title, meta);
+      card.append(title, preview, meta);
       card.addEventListener("click", () => { void selectNote(note.id); });
       el.items.append(card);
     }
@@ -903,7 +922,7 @@
     state.saving = true;
     setStatus("保存中…", "saving");
     try {
-      const data = await api(`/api/notes/${encodeURIComponent(note.id)}`, {
+      const data = await api(`api/notes/${encodeURIComponent(note.id)}`, {
         method: "PATCH",
         body: payload,
       });
@@ -964,7 +983,7 @@
   }
 
   async function createNote(payload) {
-    const data = await api("/api/notes", { method: "POST", body: payload });
+    const data = await api("api/notes", { method: "POST", body: payload });
     const note = data.note;
     if (!note) throw new Error("服务器没有返回笔记");
     const linkedPath = note.source && note.source.path;
@@ -1002,7 +1021,7 @@
     const note = state.current;
     if (!window.confirm("删除这条笔记？此操作不可撤销。")) return;
     try {
-      await api(`/api/notes/${encodeURIComponent(note.id)}`, { method: "DELETE" });
+      await api(`api/notes/${encodeURIComponent(note.id)}`, { method: "DELETE" });
       state.notes = state.notes.filter((entry) => entry.id !== note.id);
       state.current = null;
       state.dirty = false;
@@ -1026,7 +1045,7 @@
       const params = new URLSearchParams();
       if (state.query) params.set("q", state.query);
       const suffix = params.toString();
-      const data = await api(`/api/notes${suffix ? `?${suffix}` : ""}`);
+      const data = await api(`api/notes${suffix ? `?${suffix}` : ""}`);
       const all = Array.isArray(data.notes) ? data.notes : [];
       /* 「本文」范围 = 关联到当前文献的笔记 + 独立笔记（没有来源，属于个人笔记）。 */
       const doc = docPath();
@@ -1089,7 +1108,7 @@
     el.restart.textContent = "正在重启…";
     const before = state.serverBuild;
     try {
-      await api("/api/app/restart", { method: "POST" });
+      await api("api/app/restart", { method: "POST" });
     } catch (error) {
       el.restart.disabled = false;
       el.restart.textContent = "重启应用";
@@ -1102,7 +1121,7 @@
     for (let attempt = 0; attempt < 40; attempt += 1) {
       await sleep(700);
       try {
-        const response = await fetch("/api/health", {
+        const response = await fetch("api/health", {
           headers: { Accept: "application/json" },
           cache: "no-store",
         });
@@ -1308,7 +1327,7 @@
   async function exportNotes(kind) {
     if (kind === "all") {
       try {
-        const data = await api("/api/notes");
+        const data = await api("api/notes");
         const notes = Array.isArray(data.notes) ? data.notes : [];
         if (!notes.length) { toast("还没有笔记可以导出", "bad"); return; }
         const body = notes
@@ -2068,7 +2087,7 @@
     const seq = ++state.aiSeq;
     const noteId = state.current.id;
     try {
-      const data = await api("/api/notes/ai/polish", {
+      const data = await api("api/notes/ai/polish", {
         method: "POST",
         body: {
           text: ai.originalText,
@@ -2492,7 +2511,7 @@
           const name = window.prompt("新分类名称");
           if (!name || !name.trim()) { el.category.value = state.current ? state.current.category_id || "" : ""; return; }
           try {
-            const data = await api("/api/notes/categories", {
+            const data = await api("api/notes/categories", {
               method: "POST",
               body: { name: name.trim() },
             });
@@ -2535,7 +2554,7 @@
       el.sourceTag.addEventListener("click", () => {
         const source = currentSource();
         if (source.path && source.path !== docPath()) {
-          window.location.href = `/viewer?path=${encodeURIComponent(source.path)}&page=${source.page || 1}`;
+          window.location.href = `viewer?path=${encodeURIComponent(source.path)}&page=${source.page || 1}`;
           return;
         }
         const page = source.page || 1;
@@ -2607,7 +2626,7 @@
     window.addEventListener("beforeunload", () => {
       if (!state.current || !state.dirty) return;
       try {
-        fetch(`/api/notes/${encodeURIComponent(state.current.id)}`, {
+        fetch(`api/notes/${encodeURIComponent(state.current.id)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(snapshot(state.current)),
@@ -2772,7 +2791,7 @@
     bindEvents();
     if (el.host) el.host.hidden = true;
     applyIdle();
-    fetch("/api/health", { headers: { Accept: "application/json" } })
+    fetch("api/health", { headers: { Accept: "application/json" } })
       .then((response) => (response.ok ? response.json() : null))
       .then((health) => {
         if (!health) return;

@@ -43,6 +43,11 @@ MAX_DATE = 40
 MAX_NAME = 200
 MAX_PATH = 4000
 MAX_VERSION = 40
+MAX_FIELDS = 96
+MAX_FIELD_VALUE = 4000
+MAX_TAGS = 60
+MAX_NOTES = 6
+MAX_NOTE_VALUE = 3000
 
 _lock = threading.RLock()
 
@@ -100,14 +105,19 @@ def _clean_collection(raw) -> dict | None:
     }
 
 
-def _clean_attachment(raw) -> dict | None:
+def _clean_attachment(raw, remote: bool = False) -> dict | None:
     if not isinstance(raw, dict):
         return None
-    path = _text(raw.get("path"), MAX_PATH)
-    if not path:
-        # Without a path the attachment can be neither read nor thumbnailed.
+    # Public/remote snapshots never receive local Zotero paths.  Their
+    # attachments become usable when the add-on uploads the PDF and the link
+    # registry joins it by library/item/attachment keys.
+    path = "" if remote else _text(raw.get("path"), MAX_PATH)
+    if not path and not remote:
+        # Without a path a local snapshot attachment cannot be read.
         return None
     filename = _text(raw.get("filename"), MAX_NAME) or Path(path).name
+    if remote and not (filename or _text(raw.get("key"), 40)):
+        return None
     return {
         "key": _text(raw.get("key"), 40),
         "title": _text(raw.get("title"), MAX_NAME),
@@ -117,7 +127,52 @@ def _clean_attachment(raw) -> dict | None:
     }
 
 
-def _clean_item(raw) -> dict | None:
+def _clean_fields(raw) -> dict[str, str]:
+    """Extra Zotero right-pane fields pushed by newer add-ons.
+
+    Older snapshots simply lack this object; an empty mapping keeps every
+    existing caller working and the page shows the basic metadata instead.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    fields: dict[str, str] = {}
+    for key, value in raw.items():
+        if len(fields) >= MAX_FIELDS:
+            break
+        name = _text(key, 60)
+        if not name or name in fields or isinstance(value, (dict, list)):
+            continue
+        text = _text(value, MAX_FIELD_VALUE)
+        if text:
+            fields[name] = text
+    return fields
+
+
+def _clean_tags(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    tags: list[str] = []
+    for entry in raw[:MAX_TAGS]:
+        value = entry.get("tag") if isinstance(entry, dict) else entry
+        text = _text(value, 120)
+        if text and text not in tags:
+            tags.append(text)
+    return tags
+
+
+def _clean_notes(raw) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    notes: list[str] = []
+    for entry in raw[:MAX_NOTES]:
+        value = entry.get("note") if isinstance(entry, dict) else entry
+        text = _text(value, MAX_NOTE_VALUE)
+        if text:
+            notes.append(text)
+    return notes
+
+
+def _clean_item(raw, remote: bool = False) -> dict | None:
     if not isinstance(raw, dict):
         return None
     key = _text(raw.get("key"), 40)
@@ -125,7 +180,7 @@ def _clean_item(raw) -> dict | None:
         return None
     attachments: list[dict] = []
     for entry in raw.get("attachments") or []:
-        cleaned = _clean_attachment(entry)
+        cleaned = _clean_attachment(entry, remote=remote)
         if cleaned is not None:
             attachments.append(cleaned)
         if len(attachments) >= MAX_ATTACHMENTS:
@@ -148,6 +203,9 @@ def _clean_item(raw) -> dict | None:
         "doi": _text(raw.get("doi"), MAX_DOI),
         "item_type": _text(raw.get("item_type"), MAX_ITEM_TYPE),
         "date_added": _text(raw.get("date_added"), MAX_DATE),
+        "fields": _clean_fields(raw.get("fields")),
+        "tags": _clean_tags(raw.get("tags")),
+        "notes": _clean_notes(raw.get("notes")),
         "collections": collections,
         "attachments": attachments,
     }
@@ -162,6 +220,7 @@ def _clean_snapshot(raw) -> dict:
             status=400,
         )
     schema = _integer(raw.get("schema"), SNAPSHOT_SCHEMA)
+    remote = bool(raw.get("remote")) if schema == SNAPSHOT_SCHEMA else False
     if schema != SNAPSHOT_SCHEMA:
         raise zotero.ZoteroError(
             f"Zotero 插件推送的文库快照版本是 {schema}，"
@@ -211,7 +270,7 @@ def _clean_snapshot(raw) -> dict:
     seen_items: set[tuple[int, str]] = set()
     dropped_items = 0
     for entry in raw_items:
-        cleaned = _clean_item(entry)
+        cleaned = _clean_item(entry, remote=remote)
         if cleaned is None:
             dropped_items += 1
             continue
@@ -248,6 +307,7 @@ def _clean_snapshot(raw) -> dict:
         synced = 0.0
     return {
         "schema": SNAPSHOT_SCHEMA,
+        "remote": remote,
         "synced": synced if synced > 0 else time.time(),
         "zotero_version": _text(raw.get("zotero_version"), MAX_VERSION),
         "libraries": libraries,
@@ -288,6 +348,7 @@ def store(raw) -> dict:
         "synced": data["synced"],
         "items": len(data["items"]),
         "collections": len(data["collections"]),
+        "remote": data["remote"],
     }
 
 
@@ -441,6 +502,20 @@ def _resolve_attachment_size(attachment: dict | None, link: dict | None) -> int:
 def _enrich_item(item: dict, links: dict, artifacts: dict) -> dict:
     attachment = dict(item["attachments"][0]) if item["attachments"] else None
     link = _find_link(item, links)
+    if link is not None:
+        link_path = str(link.get("imported_path") or "")
+        if attachment is None:
+            attachment = {
+                "key": str(link.get("attachment_key") or ""),
+                "title": item.get("title") or "",
+                "filename": Path(link_path).name,
+                "path": link_path,
+                "size": int(link.get("size") or 0),
+            }
+        else:
+            # A remote snapshot has metadata only.  The uploaded copy in this
+            # guest's managed imports folder is the only usable local path.
+            attachment["path"] = link_path
     if attachment is not None:
         attachment["size"] = _resolve_attachment_size(attachment, link)
     translated = {"translation": False, "dual": False}
@@ -468,6 +543,9 @@ def _enrich_item(item: dict, links: dict, artifacts: dict) -> dict:
         "doi": item["doi"],
         "item_type": item["item_type"],
         "date_added": item["date_added"],
+        "fields": item.get("fields") or {},
+        "tags": item.get("tags") or [],
+        "notes": item.get("notes") or [],
         "collections": item["collections"],
         "attachment": dict(attachment) if attachment else None,
         "attachments_count": len(item["attachments"]),
@@ -510,6 +588,7 @@ def _collection_counts(
 def _empty_payload() -> dict:
     return {
         "ok": True,
+        "remote": False,
         "synced": 0,
         "zotero_version": "",
         "age_hours": 0,
@@ -537,6 +616,7 @@ def payload() -> dict:
     synced = float(data["synced"] or 0)
     return {
         "ok": True,
+        "remote": bool(data.get("remote")),
         "synced": synced,
         "zotero_version": data["zotero_version"],
         "age_hours": round(max(0.0, time.time() - synced) / 3600.0, 2)
@@ -581,11 +661,26 @@ def attachment_path(library_id, item_key, attachment_key) -> Path | None:
             continue
         for attachment in item["attachments"]:
             if attachment["key"] == attachment_key:
-                candidate = Path(attachment["path"])
+                candidate = Path(attachment["path"]) if attachment.get("path") else None
                 try:
-                    if candidate.is_file():
+                    if candidate is not None and candidate.is_file():
                         return candidate
                 except OSError:
                     pass
+                # Public remote snapshots carry no local paths.  Resolve the
+                # attachment through the uploaded link for this same identity.
+                for record in zotero.link_records():
+                    if record.get("attachment_key") != attachment_key:
+                        continue
+                    if library and record.get("library_id") and str(record.get("library_id")) != str(library):
+                        continue
+                    if record.get("item_key") and record.get("item_key") != item_key:
+                        continue
+                    candidate = Path(str(record.get("imported_path") or ""))
+                    try:
+                        if candidate.is_file():
+                            return candidate
+                    except OSError:
+                        pass
                 return zotero.extract_webdav_pdf(attachment_key)
     return None

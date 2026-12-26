@@ -379,7 +379,7 @@
     const query = new URLSearchParams({ path: docPath });
     if (force) query.set("force", "1");
     try {
-      const response = await fetch(`/api/reader/toc?${query.toString()}`, {
+      const response = await fetch(`api/reader/toc?${query.toString()}`, {
         headers: { Accept: "application/json" },
         cache: "no-store",
       });

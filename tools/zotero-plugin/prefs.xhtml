@@ -15,8 +15,16 @@
 			<label value="服务器地址"/>
 			<html:input type="text" style="width: 320px"
 			           preference="extensions.babeldoc.host"
-			           placeholder="例如 100.106.113.25:8081；留空 = 只连本机 127.0.0.1"/>
-			<description>填了远程地址后，插件只连它，不再查找本机服务、也不会尝试启动 ReadPI</description>
+			           placeholder="例如 https://example.org/readpi/app；留空 = 只连本机 127.0.0.1"/>
+			<description>填写共享版的完整 HTTPS 地址后，插件只连接该服务器，不再查找或启动本机 ReadPI</description>
+		</hbox>
+
+		<hbox align="center">
+			<label value="连接码"/>
+			<html:input type="password" style="width: 320px"
+			           preference="extensions.babeldoc.token"
+			           placeholder="公网共享版必填；本机或 Tailscale 私网 owner 可留空"/>
+			<description>在 ReadPI 首页的 Zotero 卡片点击「连接当前工作区」生成。连接码只会访问该访客工作区，请勿分享；可在 ReadPI 设置中随时重置。</description>
 		</hbox>
 
 		<hbox align="center">
@@ -46,6 +54,14 @@
 		          preference="extensions.babeldoc.autoLaunch"/>
 		<checkbox label="打开时跳转到阅读器的当前页"
 		          preference="extensions.babeldoc.passPage"/>
+		<checkbox label="自动把 ReadPI 译文加入 Zotero 并同步到云端"
+		          preference="extensions.babeldoc.syncTranslations"/>
+		<checkbox label="同时同步双语对照版（左右 / 交替页）"
+		          preference="extensions.babeldoc.syncDual"/>
+		<description>
+			译文会作为对应文献的子附件保存，并调用 Zotero 自身的云同步。
+			只有 Zotero 确认附件已上传后，ReadPI 才会标记为已同步；可在顶部 ReadPI 菜单点「立即同步译文到 Zotero」。
+		</description>
 	</groupbox>
 
 	<groupbox>

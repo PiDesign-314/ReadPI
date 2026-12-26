@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "ReadPI",
-  "version": "1.0.7",
-  "description": "在 ReadPI 中翻译或阅读 Zotero PDF，并在结果库查看 Zotero 文库。",
+  "version": "1.4.0",
+  "description": "在 ReadPI 中翻译或阅读 Zotero PDF，把译文附件同步到 Zotero 文库与云端并双向同步批注；支持连接 ReadPI 公网共享工作区。",
   "author": "PiDesign",
   "icons": {
     "48": "icons/icon-48.png",

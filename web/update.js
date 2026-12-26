@@ -761,7 +761,7 @@
     state.skipping = true;
     ui.skip.disabled = true;
     try {
-      var data = await api("/api/update/skip", { method: "POST", body: { version: version } });
+      var data = await api("api/update/skip", { method: "POST", body: { version: version } });
       if (data && data.ok === false) throw new Error(data.error || "");
       if (state.payload) state.payload.skipped = true;
       syncBadge(false);
@@ -785,7 +785,7 @@
     if (!ui.autoCheck) return;
     var want = ui.autoCheck.checked;
     try {
-      var data = await api("/api/update/prefs", { method: "POST", body: { auto_check: want } });
+      var data = await api("api/update/prefs", { method: "POST", body: { auto_check: want } });
       if (data && typeof data.auto_check === "boolean") ui.autoCheck.checked = data.auto_check;
     } catch (err) {
       ui.autoCheck.checked = !want;
@@ -804,7 +804,7 @@
     ui.checkNow.textContent = "检查中…";
     setCheckResult("");
     try {
-      var payload = await api("/api/update/check?force=1");
+      var payload = await api("api/update/check?force=1");
       if (payload) applyPayload(payload);
       if (!payload || (payload.ok === false && !payload.release)) {
         setCheckResult("无法检查更新");
@@ -837,7 +837,7 @@
 
   async function pollStatus() {
     try {
-      var data = await api("/api/update/download/status");
+      var data = await api("api/update/download/status");
       state.pollMisses = 0;
       if (data && data.download) handleDownload(data.download);
     } catch (err) {
@@ -947,7 +947,7 @@
     ui.hint.textContent = "";
     setProgress(0, "正在准备下载…");
     try {
-      var data = await api("/api/update/download", {
+      var data = await api("api/update/download", {
         method: "POST",
         body: { asset: state.assetName || "" },
       });
@@ -969,7 +969,7 @@
     var folder = parentDir(state.downloadPath);
     if (!folder) return;
     try {
-      var data = await api("/api/open", { method: "POST", body: { path: folder } });
+      var data = await api("api/open", { method: "POST", body: { path: folder } });
       if (data && data.ok === false) throw new Error(data.error || "");
     } catch (err) {
       toast("无法打开文件夹，请手动前往下载目录", "bad");
@@ -980,7 +980,7 @@
     if (state.resumePending || state.downloading) return;
     state.resumePending = true;
     try {
-      var data = await api("/api/update/download/status");
+      var data = await api("api/update/download/status");
       var dl = data && data.download;
       if (!dl || !dl.state || dl.state === "idle") return;
       if (dl.state === "running") {
@@ -1048,7 +1048,7 @@
 
   async function refreshQuietly() {
     try {
-      var payload = await api("/api/update/check?force=1");
+      var payload = await api("api/update/check?force=1");
       if (payload) {
         applyPayload(payload);
         if (ui.modal && !ui.modal.hidden) fillDialog();
@@ -1060,7 +1060,7 @@
 
   async function networkCheck() {
     try {
-      var payload = await api("/api/update/check");
+      var payload = await api("api/update/check");
       if (payload) applyPayload(payload, { toast: true });
     } catch (err) {
       /* never surface network errors as dialogs */
@@ -1150,7 +1150,7 @@
 
     var cached = null;
     try {
-      cached = await api("/api/update/check?cache_only=1");
+      cached = await api("api/update/check?cache_only=1");
     } catch (err) {
       cached = null;
     }

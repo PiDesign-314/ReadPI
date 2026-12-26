@@ -5,7 +5,7 @@
   menu.hidden = true;
   Object.assign(menu.style,{position:'fixed',zIndex:9999,padding:'6px',borderRadius:'14px',background:'var(--bg-elevated)',boxShadow:'0 8px 40px #0003',minWidth:'160px'});
   menu.setAttribute('role','menu');
-  for (const [name,action] of [['翻译工作台',()=>location.href='/'],['结果库',()=>location.href='/library'],['切换外观',()=>document.querySelector('#btn-theme')?.click()]]) {
+  for (const [name,action] of [['翻译工作台',()=>location.href='./'],['结果库',()=>location.href='library'],['切换外观',()=>document.querySelector('#btn-theme')?.click()]]) {
     const button=document.createElement('button');button.textContent=name;button.type='button';
     Object.assign(button.style,{display:'block',width:'100%',padding:'10px',textAlign:'left',color:'var(--text)',background:'transparent',border:0,borderRadius:'8px',cursor:'pointer'});
     button.onclick=()=>{menu.hidden=true;action();};menu.append(button);

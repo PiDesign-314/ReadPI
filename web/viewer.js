@@ -27,11 +27,16 @@
   const requestedPage = Math.max(0, Math.round(Number(params.get("page")) || 0));
 
   if (window.pdfjsLib) {
-    window.pdfjsLib.GlobalWorkerOptions.workerSrc = "/assets/pdfjs/build/pdf.worker.min.js";
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = "assets/pdfjs/build/pdf.worker.min.js";
   }
 
   const AHEAD = 900; /* px of pages kept rendered above / below the viewport */
   const KEEP = 4; /* pages kept in memory on either side of the reader */
+  const RENDER_DPR_MAX = 3; /* phones are commonly 2.75–3×; 2× looked blurry */
+  /* Keep each page canvas below a pixel budget.  At fit-width the whole 3×
+     target fits; when the user zooms far in, the ratio tapers instead of
+     allocating a 30–60 MP canvas that Android WebView would evict. */
+  const PAGE_PIXEL_BUDGET = 10_000_000;
   const TIP_DELAY = 160; /* ms of hover before the note preview opens */
   const POSITION_KEY = "babeldoc-pos:";
   const COLOR_PALETTE = {
@@ -44,6 +49,16 @@
     teal: "#4fd6c6",
     red: "#ff8a80",
   };
+
+  function deviceDpr() {
+    return Math.min(RENDER_DPR_MAX, Math.max(1, window.devicePixelRatio || 1));
+  }
+
+  function renderPixelRatio(viewport, target = deviceDpr()) {
+    const area = Math.max(1, Number(viewport.width) * Number(viewport.height));
+    const budgeted = Math.sqrt(PAGE_PIXEL_BUDGET / area);
+    return Math.max(0.5, Math.min(target, budgeted));
+  }
   /* Colour tags may use a custom #rrggbb value, which is not a palette key.
      Every paint site indexes COLOR_HEX with the stored colour, so a hex key
      resolves to itself here: marks, badges, margin cards, leader lines and
@@ -301,6 +316,7 @@
     exportBtn: $("#btn-export"),
     saved: $("#save-state"),
     sidebarBtn: $("#btn-sidebar"),
+    mobileToolsBtn: $("#btn-mobile-tools"),
     sidebar: $("#sidebar"),
     sideHandle: $("#side-handle"),
     sideExpand: $("#side-expand"),
@@ -379,6 +395,7 @@
     tipTimer: 0,
     scrollAt: 0,
     marginLeft: false,
+    marginRight: false,
   };
 
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));  const reduceMotion = () =>
@@ -394,10 +411,23 @@
     if (!handUnderlineApi()) {
       console.warn("[BabelDoc Studio] 未加载 hand-underline.js：手绘下划线将降级为 CSS 下划线。");
     }
-    el.back.href = origin === "app" ? "/" : "/library";
+    el.back.href = origin === "app" ? "./" : "library";
     el.backLabel.textContent = origin === "app" ? "翻译" : "结果库";
 
     if (!docPath) {
+      if (params.has("note")) {
+        document.body.classList.add("note-only");
+        el.back.href = "library?view=notes";
+        el.backLabel.textContent = "笔记库";
+        el.docName.textContent = "笔记";
+        el.docSub.textContent = "";
+        document.title = "笔记 · ReadPI";
+        el.loading.hidden = true;
+        el.error.hidden = true;
+        el.pages.hidden = true;
+        resolveReaderReady();
+        return;
+      }
       showError("没有指定要打开的文件");
       return;
     }
@@ -416,10 +446,10 @@
     try {
       const pdf = await window.pdfjsLib
         .getDocument({
-          url: `/api/file?${new URLSearchParams({ path: docPath }).toString()}`,
-          cMapUrl: "/assets/pdfjs/cmaps/",
+          url: `api/file?${new URLSearchParams({ path: docPath }).toString()}`,
+          cMapUrl: "assets/pdfjs/cmaps/",
           cMapPacked: true,
-          standardFontDataUrl: "/assets/pdfjs/standard_fonts/",
+          standardFontDataUrl: "assets/pdfjs/standard_fonts/",
         })
         .promise;
       state.pdf = pdf;
@@ -433,6 +463,7 @@
       state.base = { w: base.width, h: base.height };
       state.dims.set(1, { w: base.width, h: base.height });
 
+      syncMarginColumns();
       computeScale();
       buildSheets();
       observeSheets();
@@ -474,7 +505,7 @@
     el.pages.hidden = true;
     resolveReaderReady();
     el.error.hidden = false;
-    const back = origin === "app" ? "/" : "/library";
+    const back = origin === "app" ? "./" : "library";
     el.error.innerHTML =
       `<p>${escapeHtml(message)}</p>` +
       `<a class="btn btn-secondary small" href="${back}">返回</a>`;
@@ -485,7 +516,7 @@
     if (!state.fit) return;
     /* Margin notes sit beside the page, so the page has to give those gutters
        back before the zoom is calculated.  Cards may sit on both sides. */
-    const gutter = state.marginMode ? 288 : 0;
+    const gutter = state.marginMode && state.marginRight ? 288 : 0;
     const leftGutter = state.marginMode && state.marginLeft ? 288 : 0;
     const width = Math.max(240, el.stage.clientWidth - 48 - gutter - leftGutter);
     const height = Math.max(240, el.stage.clientHeight - 44);
@@ -674,10 +705,11 @@
       return;
     }
     const scale = state.scale;
-    if (sheet.painted && sheet.renderScale === scale) {
-      renderSheetAnnotations(sheet);
-      return;
-    }
+    const targetDpr = deviceDpr();
+      if (sheet.painted && sheet.renderScale === scale && sheet.renderDpr === targetDpr) {
+        renderSheetAnnotations(sheet);
+        return;
+      }
     sheet.busy = true;
     try {
       const page = await state.pdf.getPage(sheet.no);
@@ -713,10 +745,10 @@
         sheet.task = null;
       }
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = renderPixelRatio(viewport, targetDpr);
       const canvas = sheet.canvas;
-      canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-      canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+      canvas.width = Math.max(1, Math.round(viewport.width * dpr));
+      canvas.height = Math.max(1, Math.round(viewport.height * dpr));
       canvas.style.width = `${viewport.width}px`;
       canvas.style.height = `${viewport.height}px`;
 
@@ -741,6 +773,7 @@
 
       sheet.painted = true;
       sheet.renderScale = scale;
+      sheet.renderDpr = targetDpr;
       sheet.box.classList.add("painted");
       renderSheetAnnotations(sheet);
       scheduleText(sheet, page, viewport);
@@ -1330,6 +1363,7 @@
     sheet.painted = false;
     sheet.textReady = false;
     sheet.renderScale = null;
+    sheet.renderDpr = null;
     sheet.textScale = null;
     sheet.box.classList.remove("painted");
     return true;
@@ -1443,10 +1477,10 @@
     const body = JSON.stringify({ path: docPath, page: state.page, pages: state.pages });
     try {
       if (flush && navigator.sendBeacon) {
-        navigator.sendBeacon("/api/progress", new Blob([body], { type: "application/json" }));
+        navigator.sendBeacon("api/progress", new Blob([body], { type: "application/json" }));
         return;
       }
-      fetch("/api/progress", {
+      fetch("api/progress", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body,
@@ -1463,7 +1497,7 @@
     const local = storedPosition();
     try {
       const response = await fetch(
-        `/api/progress?${new URLSearchParams({ path: docPath }).toString()}`,
+        `api/progress?${new URLSearchParams({ path: docPath }).toString()}`,
         { cache: "no-store" }
       );
       if (response.ok) {
@@ -1499,12 +1533,12 @@
     try {
       if (flush && navigator.sendBeacon) {
         navigator.sendBeacon(
-          "/api/zotero/position",
+          "api/zotero/position",
           new Blob([body], { type: "application/json" })
         );
         return;
       }
-      fetch("/api/zotero/position", {
+      fetch("api/zotero/position", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body,
@@ -1612,9 +1646,10 @@
       const page = await state.pdf.getPage(number);
       const base = page.getViewport({ scale: 1 });
       const viewport = page.getViewport({ scale: 118 / base.width });
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.floor(viewport.width * dpr);
-      canvas.height = Math.floor(viewport.height * dpr);
+      const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+      canvas.width = Math.round(viewport.width * dpr);
+      canvas.height = Math.round(viewport.height * dpr);
+      canvas.style.width = `${Math.round(viewport.width)}px`;
       canvas.style.height = `${Math.round(viewport.height)}px`;
       await page.render({
         canvasContext: canvas.getContext("2d"),
@@ -1980,6 +2015,21 @@
     '<path d="M3.7 4.5h6.6M3.7 7h6.6M3.7 9.5h4" stroke="currentColor" ' +
     'stroke-width="1.35" stroke-linecap="round"/></svg>';
 
+  /* Every place that shows a quote next to the reader's note tags the two
+     roles.  The tags are static markup (label + icon); user text is always
+     inserted separately, so escaping rules are unchanged. */
+  const ROLE_ICON_QUOTE =
+    '<svg class="r-role-ico" viewBox="0 0 12 12" aria-hidden="true" focusable="false">' +
+    '<path fill="currentColor" d="M3 8.5h1.5l1-2V3.5H2.5v3H4zM7 8.5h1.5l1-2V3.5H6.5v3H8z"/></svg>';
+  const ROLE_ICON_NOTE =
+    '<svg class="r-role-ico" viewBox="0 0 12 12" fill="none" aria-hidden="true" focusable="false">' +
+    '<path d="M8.6 1.7l1.7 1.7-6 6-2.3.6.6-2.3 6-6Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>' +
+    '<path d="m7.5 2.8 1.7 1.7" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>';
+  const ROLE_TAGS = {
+    quote: `<span class="r-role r-role-quote">${ROLE_ICON_QUOTE}原文引用</span>`,
+    note: `<span class="r-role r-role-note">${ROLE_ICON_NOTE}我的批注</span>`,
+  };
+
   function bandsOf(item) {
     let bands = BANDS.get(item);
     if (!bands) {
@@ -2042,7 +2092,7 @@
   /* Where the note badge sits: just past the end of the last highlighted line
      of the page the highlight finishes on. */
   function badgeAnchor(item, sheet) {
-    if (!item.comment) return null;
+    if (!item.comment || !marginSideOf(item, sheet.no)) return null;
     const pages = pagesOfItem(item);
     if (!pages.length || pages[pages.length - 1] !== sheet.no) return null;
     const bands = bandsFor(item, sheet);
@@ -2065,9 +2115,9 @@
     const height = sheet.height || sheet.box.offsetHeight || 800;
     /* The badge lives in the page's own margin, aligned with the last band.
        Sitting right after the last glyph used to cover the next characters. */
-    const pageWidth = width / (scale || 1);
-    const onRight = anchor.x >= pageWidth / 2;
-    badge.style.left = `${onRight ? width - half - 3 : half + 3}px`;
+    const onRight = marginSideOf(item, sheet.no) === "right";
+    const leftEdge = sheet.el.classList.contains("translation-only") ? width / 2 : 0;
+    badge.style.left = `${onRight ? width - half - 3 : leftEdge + half + 3}px`;
     badge.style.top = `${clamp(anchor.y * scale, half, height - half)}px`;
     badge.addEventListener("pointerenter", () => scheduleTip(item, badge));
     badge.addEventListener("pointerleave", () => hideTip(true));
@@ -2319,9 +2369,13 @@
       `<div class="r-tip-head"><span class="r-dotview" style="background:${colorHex(
         item.color
       )}"></span>第 ${item.page} 页 · ${label}</div>` +
-      (item.text ? `<p class="r-tip-quote">${escapeHtml(item.text.slice(0, 240))}</p>` : "") +
-      `<p class="r-tip-note">${escapeHtml(item.comment || "（没有写备注）")}</p>` +
-      `<div class="r-tip-foot">点击打开批注</div>`;
+      (item.text
+        ? `<p class="r-tip-quote">${ROLE_TAGS.quote}<span class="r-role-text">${escapeHtml(item.text)}</span></p>`
+        : "") +
+      `<p class="r-tip-note${item.comment ? "" : " muted"}">${ROLE_TAGS.note}<span class="r-role-text">${escapeHtml(
+        item.comment || "（没有写备注）"
+      )}</span></p>` +
+      `<div class="r-tip-foot">点击查看完整批注</div>`;
     el.tip.dataset.id = item.id;
     el.tip.hidden = false;
     state.tipId = item.id;
@@ -2447,10 +2501,14 @@
             <span class="r-card-color">${escapeHtml(tagName(item.color))}</span>
             <button class="r-card-del" type="button" data-del="${item.id}" title="删除">✕</button>
           </div>
-          ${item.text ? `<p class="r-card-quote">${escapeHtml(item.text.slice(0, 180))}</p>` : ""}
-          <p class="r-card-note${item.comment ? "" : " muted"}">${
-            item.comment ? escapeHtml(item.comment.slice(0, 400)) : "（无批注文字）"
-          }</p>
+          ${
+            item.text
+              ? `<p class="r-card-quote">${ROLE_TAGS.quote}<span class="r-role-text">${escapeHtml(item.text)}</span></p>`
+              : ""
+          }
+          <p class="r-card-note${item.comment ? "" : " muted"}">${ROLE_TAGS.note}<span class="r-role-text">${
+            item.comment ? escapeHtml(item.comment) : "（无批注文字）"
+          }</span></p>
         </article>`
         )
         .join("");
@@ -2550,6 +2608,32 @@
     toast("已重做批注", "good");
   }
 
+  let syncedItems = [];
+  let syncedAt = 0;
+  let checkingMarks = false;
+  async function pullAnnotations() {
+    const busy = () => document.hidden || state.activeId || state.editingId ||
+      state.pending || saveRevision !== savedRevision;
+    if (checkingMarks || busy()) return;
+    checkingMarks = true;
+    const revision = saveRevision;
+    try {
+      const data = await api(`api/annotations?${new URLSearchParams({path: docPath, since: syncedAt})}`,
+        {cache: "no-store"});
+      if (busy() || revision !== saveRevision || !Array.isArray(data.items) ||
+          data.updated <= syncedAt) return;
+      syncedItems = JSON.parse(JSON.stringify(data.items));
+      syncedAt = data.updated;
+      state.items = data.items;
+      undoStack.length = redoStack.length = 0;
+      reindex();
+      refreshMarginColumns();
+      renderNotesList();
+      refreshAnnotations();
+    } catch { /* retry after reconnect */ }
+    finally { checkingMarks = false; }
+  }
+
   let saveRevision = 0;
   let savedRevision = 0;
   let saveQueue = Promise.resolve();
@@ -2560,17 +2644,20 @@
     clearTimeout(state.saveTimer);
     state.saveTimer = setTimeout(() => {
       const snapshot = JSON.parse(JSON.stringify(state.items));
+      const base = syncedItems;
       saveQueue = saveQueue.then(async () => {
       try {
-        const result = await api("/api/annotations", {
+        const result = await api("api/annotations", {
           method: "POST",
-          body: { path: docPath, items: snapshot },
+          body: { path: docPath, items: snapshot, base },
         });
         /* A slower response must not overwrite edits made while it was in
            flight; those already have their own save queued. */
         let partial = false;
         if (saveRevision === revision) {
           const saved = Array.isArray(result.items) ? result.items : [];
+          syncedItems = JSON.parse(JSON.stringify(saved));
+          syncedAt = result.updated;
           const byId = new Map(saved.map((entry) => [entry.id, entry]));
           /* Merge instead of replacing: a server that does not understand a
              newer annotation type must not make it vanish from the page. Keep
@@ -2583,6 +2670,8 @@
             }
             return { ...item, ...fresh };
           });
+          const existing = new Set(state.items.map(item => item.id));
+          state.items.push(...saved.filter(item => !existing.has(item.id)));
           /* The response carries fresh item objects, so the per-page index has
              to be rebuilt — otherwise marks keep painting from stale copies. */
           reindex();
@@ -2611,8 +2700,12 @@
   async function loadAnnotations() {
     let items = [];
     try {
-      const data = await api(`/api/annotations?${new URLSearchParams({ path: docPath })}`);
+      const data = await api(`api/annotations?${new URLSearchParams({ path: docPath })}`);
       items = data.items || [];
+      syncedItems = JSON.parse(JSON.stringify(items));
+      syncedAt = data.updated;
+      setInterval(pullAnnotations, 3000);
+      document.addEventListener("visibilitychange", pullAnnotations);
     } catch (error) {
       toast(`批注读取失败：${error.message}`, "bad");
     }
@@ -2623,7 +2716,7 @@
          when the local store knows nothing about this file (a shared copy, or
          the same paper opened on another machine). */
       try {
-        const data = await api(`/api/annotations/pdf?${new URLSearchParams({ path: docPath })}`);
+        const data = await api(`api/annotations/pdf?${new URLSearchParams({ path: docPath })}`);
         const found = (data.items || []).map((item) => ({
           ...item,
           id: uid(),
@@ -3221,7 +3314,7 @@
     el.saved.textContent = "正在生成…";
     el.saved.classList.remove("ok");
     try {
-      const result = await api("/api/annotations/export", {
+      const result = await api("api/annotations/export", {
         method: "POST",
         body: { path: docPath, items: state.items },
       });
@@ -3267,7 +3360,7 @@
   async function revealPath(path) {
     if (!path) return;
     try {
-      await api("/api/open", { method: "POST", body: { path } });
+      await api("api/open", { method: "POST", body: { path } });
     } catch (error) {
       toast(error.message, "bad");
     }
@@ -3370,6 +3463,23 @@
     el.sidebarBtn.addEventListener("click", () => {
       setSidebarCollapsed(!el.sidebar.hidden);
     });
+    if (el.mobileToolsBtn) {
+      el.mobileToolsBtn.addEventListener("click", () => {
+        setMobileTools(!document.body.classList.contains("r-mobile-tools-open"));
+      });
+      document.addEventListener("click", (event) => {
+        if (!document.body.classList.contains("r-mobile-tools-open")) return;
+        if (event.target.closest("#btn-mobile-tools")) return;
+        const leaves = event.target.closest("#btn-ai, #btn-notes, #btn-sidebar, #btn-fit, #btn-export");
+        if (leaves || !event.target.closest("#reader-tools")) setMobileTools(false);
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && document.body.classList.contains("r-mobile-tools-open")) {
+          setMobileTools(false);
+          el.mobileToolsBtn.focus({ preventScroll: true });
+        }
+      });
+    }
 
     for (const tab of el.tabs) {
       tab.addEventListener("click", () => {
@@ -3847,49 +3957,58 @@
     return { base: 38, max: 54, distance: 136 };
   }
 
-  function applyDockButtonSize(item, size) {
+  function applyDockButtonScale(item, size, base) {
     item.size = size;
-    const rounded = Math.round(size * 10) / 10;
-    item.el.style.width = `${rounded}px`;
-    item.el.style.height = `${rounded}px`;
-    const iconSize = Math.round(size * 0.52 * 10) / 10;
-    if (item.svg) {
-      item.svg.style.width = `${iconSize}px`;
-      item.svg.style.height = `${iconSize}px`;
-    }
-    if (item.dot) {
-      item.dot.style.width = `${iconSize}px`;
-      item.dot.style.height = `${iconSize}px`;
-    }
+    const scale = Math.round((size / base) * 1000) / 1000;
+    /* Keep the dock's layout completely still.  Changing width/height here
+       forced a layout + backdrop-filter invalidation on every animation
+       frame; Safari mis-painted that churn as a large coloured block behind
+       the dock.  Scaling is a compositor-only transform and the tooltip is
+       counter-scaled so its text stays the same size. */
+    item.el.style.setProperty('--dock-scale', String(scale));
+    item.el.style.setProperty('--dock-tip-scale', String(Math.round((1 / scale) * 1000) / 1000));
+    item.el.style.zIndex = size > base + 0.2 ? String(10 + Math.round((size - base) * 10)) : '';
   }
 
   function measureDockRestOffsets() {
     if (!el.dock || !dockMotion.items.length) return;
     const { base } = dockMetrics();
     for (const item of dockMotion.items) {
-      item.el.style.width = `${base}px`;
-      item.el.style.height = `${base}px`;
+      item.el.style.setProperty('--dock-scale', '1');
+      item.el.style.setProperty('--dock-tip-scale', '1');
+      item.el.style.zIndex = '';
+      item.size = base;
+      item.vel = 0;
     }
     const dockRect = el.dock.getBoundingClientRect();
     const dockCenter = dockRect.left + dockRect.width / 2;
     for (const item of dockMotion.items) {
       const r = item.el.getBoundingClientRect();
       item.restOffset = r.left + r.width / 2 - dockCenter;
-      applyDockButtonSize(item, item.size || base);
     }
   }
 
   function tickDockMotion(now) {
     dockMotion.raf = 0;
     if (!el.dock || !dockMotion.items.length) return;
-    const dt = Math.min(0.032, Math.max(0.008, ((now || performance.now()) - (dockMotion.lastAt || now)) / 1000));
-    dockMotion.lastAt = now || performance.now();
+    const current = typeof now === 'number' && now > 0 ? now : performance.now();
+    const dt = Math.min(0.05, Math.max(0.004, (current - (dockMotion.lastAt || current)) / 1000));
+    dockMotion.lastAt = current;
     const { base, max, distance } = dockMetrics();
     const dockRect = el.dock.getBoundingClientRect();
     const dockCenter = dockRect.left + dockRect.width / 2;
     const stiffness = 210;
     const damping = 16;
     const mass = 0.12;
+    /* Integrate the spring in tiny substeps.  With only one Euler step per
+       display frame (8–33 ms) these constants are numerically unstable:
+       kinetic energy grows every frame, width climbed without bound and the
+       dock flashed/overflowed its layer.  A 2 ms fixed substep keeps the
+       spring stable at 60, 120 and 144 Hz while preserving the same feel. */
+    const steps = Math.max(1, Math.ceil(dt / 0.002));
+    const step = dt / steps;
+    const minSize = base * 0.88;
+    const maxSize = max * 1.04;
     let active = false;
 
     for (const item of dockMotion.items) {
@@ -3902,17 +4021,25 @@
           target = base + (max - base) * falloff;
         }
       }
-      const force = -stiffness * (item.size - target) - damping * item.vel;
-      item.vel += (force / mass) * dt;
-      item.size += item.vel * dt;
-      if (item.size < base * 0.88) item.size = base * 0.88;
+      for (let substep = 0; substep < steps; substep += 1) {
+        const force = -stiffness * (item.size - target) - damping * item.vel;
+        item.vel += (force / mass) * step;
+        item.size += item.vel * step;
+        if (item.size < minSize) {
+          item.size = minSize;
+          item.vel = 0;
+        } else if (item.size > maxSize) {
+          item.size = maxSize;
+          item.vel = 0;
+        }
+      }
       if (Math.abs(item.size - target) > 0.08 || Math.abs(item.vel) > 0.08) {
         active = true;
       } else {
         item.size = target;
         item.vel = 0;
       }
-      applyDockButtonSize(item, item.size);
+      applyDockButtonScale(item, item.size, base);
     }
 
     if (active) {
@@ -3930,6 +4057,9 @@
   function setupDockMotion() {
     if (!el.dock) return;
     const { base } = dockMetrics();
+    if (dockMotion.raf) cancelAnimationFrame(dockMotion.raf);
+    dockMotion.raf = 0;
+    dockMotion.mouseX = null;
     dockMotion.items = Array.from(el.dock.querySelectorAll(".r-dock-btn")).map((btn) => ({
       el: btn,
       svg: btn.querySelector("svg"),
@@ -4189,10 +4319,12 @@
     document.body.classList.toggle("margin-notes", state.marginMode);
     syncMarginColumns();
     if (!state.marginMode) {
-      /* Off-screen pages are not repainted, so clear their rails here. */
+      /* Off-screen pages are not repainted, so clear their rails and the
+         reserved overhang here. */
       for (const sheet of state.sheets) {
         removeMarginLayer(sheet, "left");
         removeMarginLayer(sheet, "right");
+        setMarginOverflow(sheet, 0);
       }
     }
     if (state.fit) relayout(scrollAnchor());
@@ -4247,7 +4379,7 @@
   const FONTS = { list: [], byCss: new Map(), ready: false };
   async function loadFonts() {
     try {
-      const data = await api("/api/fonts");
+      const data = await api("api/fonts");
       const list = Array.isArray(data.fonts) ? data.fonts.filter((f) => f && f.css) : [];
       if (!list.length) return;
       FONTS.list = list;
@@ -4261,7 +4393,7 @@
       sheet.textContent = list
         .map(
           (font) =>
-            `@font-face{font-family:"${font.css}";src:url("/api/font-file/${encodeURIComponent(
+            `@font-face{font-family:"${font.css}";src:url("api/font-file/${encodeURIComponent(
               font.id
             )}");font-display:swap}`
         )
@@ -4631,37 +4763,38 @@
 
   /* Stored geometry is enough to decide the side (live bands are not available
      for pages that have not been painted yet). */
-  function itemSideX(item) {
+  function marginSideOf(item, page) {
+    const dims = state.dims.get(page) || state.base;
+    const cropped = !originalVisible && dims.w > dims.h * 1.2;
+    const start = cropped ? dims.w / 2 : 0;
+    const middle = (start + dims.w) / 2;
+    let x = item.point?.x ?? 0;
     if (item.type === "highlight") {
-      const rects = (item.rects || []).filter((rect) => Number(rect.w) > 0);
-      if (rects.length) {
-        const first = rects.slice().sort((a, b) => a.y - b.y || a.x - b.x)[0];
-        return first.x + first.w / 2;
+      const boxes = (item.rects || []).filter(r => (r.page || item.page) === page && r.w > 0);
+      // The widest line represents the column even if the first line is a short tail.
+      const band = boxes.reduce((best, r) => !best || r.w > best.w ? r : best, null);
+      if (band) x = band.x + band.w / 2;
+    }
+    if (x < start) return null; // The source annotation is outside the crop.
+    return x < middle ? "left" : "right";
+  }
+
+  function syncMarginColumns() {
+    const sides = new Set();
+    if (state.marginMode) {
+      for (const item of state.items) {
+        if (!hasMarginCard(item)) continue;
+        for (const page of pagesOfItem(item)) sides.add(marginSideOf(item, page));
+        if (sides.has("left") && sides.has("right")) break;
       }
     }
-    return (item.point && item.point.x) || 0;
-  }
-
-  function marginSideOf(item) {
-    const page = item.page || 1;
-    const dims = state.dims.get(page) || state.base;
-    /* With the original half hidden the left column is off screen; keep the
-       pre-round-2 behaviour and use the right rail for everything. */
-    if (!originalVisible && dims.w > dims.h * 1.2) return "right";
-    return itemSideX(item) < dims.w / 2 ? "left" : "right";
-  }
-
-  /* The left rail only exists while a left-side card does, and the page has to
-     give that gutter back before the zoom is computed.  One function owns the
-     body class and the state flag so every mutation path stays consistent. */
-  function syncMarginColumns() {
-    const left = Boolean(
-      state.marginMode &&
-        state.items.some((item) => hasMarginCard(item) && marginSideOf(item) === "left")
-    );
-    const changed = left !== Boolean(state.marginLeft);
+    const left = sides.has("left");
+    const right = sides.has("right");
+    const changed = left !== state.marginLeft || right !== state.marginRight;
     state.marginLeft = left;
+    state.marginRight = right;
     document.body.classList.toggle("margin-left", left);
+    document.body.classList.toggle("margin-right", right);
     return changed;
   }
 
@@ -4686,7 +4819,7 @@
   }
 
   function refreshMarginColumns() {
-    if (!syncMarginColumns()) return false;
+    if (!syncMarginColumns() || !state.fit) return false;
     queueMarginRelayout();
     return true;
   }
@@ -4712,16 +4845,21 @@
     if (!state.marginMode) {
       removeMarginLayer(sheet, "left");
       removeMarginLayer(sheet, "right");
+      setMarginOverflow(sheet, 0);
       return;
     }
     const items = (state.byPage.get(sheet.no) || []).filter(hasMarginCard);
     if (!items.length) {
       removeMarginLayer(sheet, "left");
       removeMarginLayer(sheet, "right");
+      setMarginOverflow(sheet, 0);
       return;
     }
     const sides = { left: [], right: [] };
-    for (const item of items) sides[marginSideOf(item)].push(item);
+    for (const item of items) {
+      const side = marginSideOf(item, sheet.no);
+      if (side) sides[side].push(item);
+    }
     for (const side of ["left", "right"]) {
       if (!sides[side].length) {
         removeMarginLayer(sheet, side);
@@ -4729,14 +4867,38 @@
       }
       placeMarginCards(sheet, marginLayer(sheet, side), side, sides[side]);
     }
+    setMarginOverflow(sheet, marginOverflowOf(sheet));
   }
 
-  /* Left-side cards connect from the start of the first annotated line, so the
-     leader never crosses the highlighted sentence itself. */
+  /* Margin cards now show the whole quote and note, so a dense page can stack
+     taller than the page itself.  Measure that overhang and reserve it below
+     the sheet, otherwise the next page's rail would paint over these cards.
+     The scroll model is nudged by the same delta, like a re-painted page. */
+  function marginOverflowOf(sheet) {
+    let bottom = 0;
+    for (const card of sheet.el.querySelectorAll(".r-mcard")) {
+      bottom = Math.max(bottom, card.offsetTop + card.offsetHeight);
+    }
+    const pageHeight = sheet.box.offsetHeight || sheet.height || 0;
+    return Math.max(0, Math.ceil(bottom + 12 - pageHeight));
+  }
+
+  function setMarginOverflow(sheet, value) {
+    const previous = sheet.marginOverflow || 0;
+    if (value === previous) return;
+    sheet.marginOverflow = value;
+    sheet.el.style.setProperty("--mc-overflow", `${value}px`);
+    shiftAfter(sheet.no - 1, value - previous);
+  }
+
+  /* Exit at the outermost line so a wrapped highlight does not cross a heading. */
   function leftAnchor(item, sheet) {
     if (item.type === "highlight") {
       const bands = bandsFor(item, sheet);
-      if (bands && bands.length) return { x: bands[0].x, y: bands[0].y + bands[0].h / 2 };
+      if (bands && bands.length) {
+        const first = bands.reduce((best, band) => band.x < best.x ? band : best);
+        return { x: first.x, y: first.y + first.h / 2 };
+      }
     }
     return itemAnchor(item, sheet);
   }
@@ -4786,6 +4948,7 @@
     const mirror = side === "left";
     const scale = state.scale;
     const pageWidth = sheet.width;
+    const cropOffset = sheet.el.classList.contains("translation-only") ? pageWidth / 2 : 0;
     const layerWidth = layer.offsetWidth || 238;
     const sorted = items.slice().sort((a, b) => itemAnchorY(a, sheet) - itemAnchorY(b, sheet));
     /* One distinct gutter lane per leader, following the sorted (top to bottom)
@@ -4810,8 +4973,12 @@
         `<span class="r-mcard-top"><span class="r-dotview" style="background:${
           COLOR_HEX[item.color] || COLOR_HEX.yellow
         }"></span>第 ${item.page} 页 · ${kindLabel}${styleLabel}</span>` +
-        (item.text ? `<p class="r-mcard-quote">${escapeHtml(item.text.slice(0, 120))}</p>` : "") +
-        (item.comment ? `<p class="r-mcard-note">${escapeHtml(item.comment.slice(0, 260))}</p>` : "");
+        (item.text
+          ? `<p class="r-mcard-quote">${ROLE_TAGS.quote}<span class="r-role-text">${escapeHtml(item.text)}</span></p>`
+          : "") +
+        (item.comment
+          ? `<p class="r-mcard-note">${ROLE_TAGS.note}<span class="r-role-text">${escapeHtml(item.comment)}</span></p>`
+          : "");
       card.addEventListener("click", () => focusAnnotation(item.id));
       layer.append(card);
 
@@ -4824,12 +4991,8 @@
       const x1 = anchor.x * scale;
       const y1 = anchor.y * scale;
       const y2 = top + 17;
-      /* Convert page coordinates into the rail's own coordinate space: the
-         right rail starts at the page's right edge, the left rail at the
-         sheet's left edge minus its width.  In translation-only mode the page
-         is shifted left by half its width, which the right formula already
-         absorbs; left cards are never used in that mode. */
-      const x1Local = mirror ? x1 + layerWidth : x1 - pageWidth;
+      // The left rail starts at the visible sheet edge, the right at the PDF end.
+      const x1Local = mirror ? x1 - cropOffset + layerWidth : x1 - pageWidth;
       const x2Local = mirror ? layerWidth - 18 : 18;
       /* Local x of the vertical lane: [0, 18) is the gutter on the right rail,
          mirrored around the rail width on the left one, so a lane is always
@@ -4882,6 +5045,12 @@
      out: a slim handle on its right edge collapses it, and a floating tab at
      the stage's left edge brings it back.  Both drive this one function so the
      top-bar button, the handle and the stored preference never disagree. */
+  function setMobileTools(open) {
+    if (!el.mobileToolsBtn) return;
+    document.body.classList.toggle("r-mobile-tools-open", Boolean(open));
+    el.mobileToolsBtn.setAttribute("aria-expanded", String(Boolean(open)));
+  }
+
   function setSidebarCollapsed(hidden, remember = true) {
     const value = Boolean(hidden);
     el.sidebar.hidden = value;
@@ -4906,7 +5075,8 @@
     el.sidebar.style.width = `${width}px`;
     if (el.sideHandle) el.sideHandle.addEventListener("click", () => setSidebarCollapsed(true));
     if (el.sideExpand) el.sideExpand.addEventListener("click", () => setSidebarCollapsed(false));
-    setSidebarCollapsed(readerPrefs.sidebarHidden === true, false);
+    const compact = window.matchMedia("(max-width: 760px)").matches;
+    setSidebarCollapsed(compact || readerPrefs.sidebarHidden === true, false);
     const handle = el.sideResize;
     if (!handle) return;
     let startX = 0;
@@ -4959,7 +5129,7 @@
     const tick = async () => {
       tries += 1;
       try {
-        const health = await api("/api/health");
+        const health = await api("api/health");
         if (health && health.ok) {
           /* The restarted process recomputes BUILD_ID from the source on disk,
              so a different build means the new code is really serving. */
@@ -6123,7 +6293,7 @@
         el.bannerRestart.disabled = true;
         el.bannerRestart.textContent = "正在重启…";
         try {
-          await api("/api/app/restart", { method: "POST" });
+          await api("api/app/restart", { method: "POST" });
           pollRestart();
         } catch {
           el.bannerRestart.disabled = false;
@@ -6132,7 +6302,7 @@
         }
       });
     }
-    api("/api/health")
+    api("api/health")
       .then((health) => {
         serverBuild = Number(health.build) || 0;
         const features = Array.isArray(health.features) ? health.features : [];
@@ -6147,7 +6317,7 @@
         const form = new FormData();
         form.append("file", file);
         try {
-          const response = await fetch("/api/fonts/upload", { method: "POST", body: form });
+          const response = await fetch("api/fonts/upload", { method: "POST", body: form });
           const data = await response.json().catch(() => null);
           if (!response.ok) throw new Error((data && data.error) || "导入字体失败");
           await loadFonts();

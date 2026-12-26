@@ -979,8 +979,11 @@ function launchWorld(options = {}) {
 	return { world, item, attachment };
 }
 
+// Each running instance owns a recurring translation polling timer.
+const activePlugins = new Set();
+
 function loadPlugin(world) {
-	const context = vm.createContext(world.globals);
+	const context = vm.createContext({ ...world.globals });
 	vm.runInContext(BOOTSTRAP_SOURCE, context, { filename: "bootstrap.js" });
 	assert.ok(context.BabelDOCBridge, "bootstrap.js must define the BabelDOCBridge hook");
 	return {
@@ -988,10 +991,12 @@ function loadPlugin(world) {
 		bridge: context.BabelDOCBridge,
 		internals: context.BabelDOCBridge.internals,
 		startup() {
+			activePlugins.add(this);
 			context.startup({ id: PLUGIN_ID, version: MANIFEST.version, rootURI: ROOT_URI }, "ADDON_ENABLE");
 			return this;
 		},
 		shutdown() {
+			activePlugins.delete(this);
 			context.shutdown({ id: PLUGIN_ID, version: MANIFEST.version, rootURI: ROOT_URI }, "ADDON_DISABLE");
 			return this;
 		}
@@ -1014,7 +1019,7 @@ function test(name, fn) {
 
 test("manifest includes the mandatory update manifest for Zotero 10", () => {
 	assert.equal(MANIFEST.manifest_version, 2);
-	assert.equal(MANIFEST.version, "1.0.7");
+	assert.equal(MANIFEST.version, "1.4.0");
 	assert.equal(MANIFEST.applications.zotero.id, PLUGIN_ID);
 	assert.equal(MANIFEST.applications.zotero.strict_min_version, "7.0");
 	assert.equal(MANIFEST.applications.zotero.strict_max_version, "10.*");
@@ -1050,7 +1055,7 @@ test("bootstrap exports the six lifecycle functions and avoids Zotero-8-removed 
 		"bootstrap scope is not guaranteed to expose PathUtils; use nsIFile");
 	assert.ok(!/unregisterEventListener\s*\(/.test(BOOTSTRAP_CODE),
 		"Zotero 7.0.x unregisterEventListener has a keep-instead-of-drop bug; rely on pluginID cleanup");
-	assert.ok(!/open_window/.test(BOOTSTRAP_CODE), "open_window must not be sent (app defaults to true)");
+	assert.match(BOOTSTRAP_CODE, /metadata\.open_window\s*=\s*false/, "remote uploads must suppress the host window");
 	assert.ok(!/\.each\s*\(/.test(BOOTSTRAP_CODE), "bluebird instance methods must not be used");
 });
 
@@ -1138,7 +1143,7 @@ test("startup installs menu/reader/prefs-pane once; shutdown cleans everything; 
 	assert.equal(popup.listenerCount("popupshowing"), 1);
 });
 
-test("item-menu POST carries 1-based page and metadata; open_window is never sent", async () => {
+test("local item-menu POST carries 1-based page and metadata without open_window", async () => {
 	const { world, item, attachment } = paperWorld();
 	// The same PDF has a (background) reader tab: its page must travel with the request.
 	addReader(world, { tabID: "reader-tab-1", itemID: 2, pageIndex: 2, mode: "internal" });
@@ -1322,8 +1327,8 @@ test("multiple PDFs: cancel opens nothing; missing/throwing select falls back wi
 	// Cancel: nothing is opened, no progress window.
 	{
 		const { world } = multiPdfWorld("cancel");
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, false);
 		assert.equal(result.reason, "cancelled");
 		assert.equal(world.postCalls.length, 0);
@@ -1333,8 +1338,8 @@ test("multiple PDFs: cancel opens nothing; missing/throwing select falls back wi
 	{
 		const { world, paths } = multiPdfWorld("cancel");
 		delete world.prompt.select;
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(world.selectCalls.length, 0);
 		assert.equal(world.postCalls[0].body.path, paths[0]);
@@ -1345,8 +1350,8 @@ test("multiple PDFs: cancel opens nothing; missing/throwing select falls back wi
 	// select() throwing -> same documented fallback, no crash.
 	{
 		const { world, paths } = multiPdfWorld("throw");
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(world.postCalls[0].body.path, paths[0]);
 		assert.match(progressText(lastProgressWindow(world)), /已打开第 1 个/);
@@ -1355,8 +1360,8 @@ test("multiple PDFs: cancel opens nothing; missing/throwing select falls back wi
 	// Out-of-range index from the platform -> first PDF + note, never a random pick.
 	{
 		const { world, paths } = multiPdfWorld(99);
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(world.postCalls[0].body.path, paths[0]);
 		assert.match(progressText(lastProgressWindow(world)), /无法识别的编号/);
@@ -1374,8 +1379,8 @@ test("server errors show data.error, honour retryable and use confirmEx's 重试
 		const { world } = paperWorld();
 		world.postHandler = () => downloadError("file_missing", message);
 		world.confirmResponse = 1;
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, false);
 		assert.equal(result.retryable, true);
 		assert.equal(result.code, "file_missing");
@@ -1395,8 +1400,8 @@ test("server errors show data.error, honour retryable and use confirmEx's 重试
 		const { world } = paperWorld();
 		world.postHandler = ({ call }) => (call === 1 ? downloadError("file_missing", message) : null);
 		world.confirmResponse = 0;
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(world.postCalls.length, 2, "retry issues a second POST");
 		assert.equal(world.confirmCalls.length, 1);
@@ -1409,8 +1414,8 @@ test("server errors show data.error, honour retryable and use confirmEx's 重试
 		const { world } = paperWorld();
 		world.postHandler = () => downloadError("not_pdf", "这个附件不是 PDF，只有 PDF 附件才能在 ReadPI 中阅读。");
 		world.confirmResponse = 0;
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, false);
 		assert.equal(result.retryable, false);
 		assert.equal(world.confirmCalls.length, 0, "non-retryable error must not offer 重试");
@@ -1424,8 +1429,8 @@ test("server errors show data.error, honour retryable and use confirmEx's 重试
 			return defaultHttpHandler(record, innerWorld);
 		};
 		world.confirmResponse = 1;
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, false);
 		assert.equal(result.code, "connection_failed");
 		assert.equal(result.message, "无法连接 ReadPI。");
@@ -1458,8 +1463,8 @@ test("app not running: launch chain launcher -> Start.bat -> pythonw, ~25 s heal
 	{
 		const { world } = launchWorld();
 		world.healthHandler = ({ port, call }) => (port === 8765 && call >= 3 ? "up" : "down");
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true, "flow completed even though exec() never resolves");
 		assert.equal(world.execCalls.length, 1);
 		assert.equal(world.execCalls[0].command, LAUNCH_INFO.launcher);
@@ -1478,8 +1483,8 @@ test("app not running: launch chain launcher -> Start.bat -> pythonw, ~25 s heal
 			record.command === LAUNCH_INFO.launcher ? { throws: true, error: "not an executable" } : null
 		);
 		world.healthHandler = ({ port, call }) => (port === 8765 && call >= 3 ? "up" : "down");
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(world.execCalls.length, 2);
 		assert.equal(world.execCalls[0].command, LAUNCH_INFO.launcher);
@@ -1493,8 +1498,8 @@ test("app not running: launch chain launcher -> Start.bat -> pythonw, ~25 s heal
 			record.command === LAUNCH_INFO.start_bat ? { throws: true, error: "not an executable" } : null
 		);
 		world.healthHandler = ({ port, call }) => (port === 8765 && call >= 3 ? "up" : "down");
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(world.execCalls[0].command, "C:\\Windows\\System32\\cmd.exe");
 	}
@@ -1505,8 +1510,8 @@ test("app not running: launch chain launcher -> Start.bat -> pythonw, ~25 s heal
 		delete info.start_bat;
 		const { world } = launchWorld({ info });
 		world.healthHandler = ({ port, call }) => (port === 8765 && call >= 3 ? "up" : "down");
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(world.execCalls.length, 1);
 		assert.equal(world.execCalls[0].command, info.pythonw);
@@ -1520,8 +1525,8 @@ test("app not running: launch chain launcher -> Start.bat -> pythonw, ~25 s heal
 		const customPath = String.raw`C:\custom\li.json`;
 		world.files.set(normPath(customPath), JSON.stringify({ ...LAUNCH_INFO, port: 8791 }));
 		world.prefs.set("extensions.babeldoc.launchInfoPath", customPath);
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(new URL(world.postCalls[0].url).port, "8791");
 		assert.ok(world.healthCalls[0].includes(":8791"), "custom launch-info port probed first");
@@ -1534,8 +1539,8 @@ test("app not running: launch chain launcher -> Start.bat -> pythonw, ~25 s heal
 		world.files.set(normPath(String.raw`C:\custom\li.json`), "{not json");
 		world.files.set(normPath(LAUNCH_INFO_PATH), JSON.stringify(LAUNCH_INFO));
 		world.prefs.set("extensions.babeldoc.launchInfoPath", String.raw`C:\custom\li.json`);
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(new URL(world.postCalls[0].url).port, "8765");
 	}
@@ -1545,8 +1550,8 @@ test("no launch-info + app down: no launch attempt, clear reason, retry path; au
 	// no launch-info.json at all, nothing to launch
 	{
 		const { world } = launchWorld({ info: null });
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, false);
 		assert.equal(result.code, "app_not_running");
 		assert.equal(world.execCalls.length, 0);
@@ -1560,8 +1565,8 @@ test("no launch-info + app down: no launch attempt, clear reason, retry path; au
 	// auto launch disabled: no exec at all, message says so
 	{
 		const { world } = launchWorld({ autoLaunch: false });
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, false);
 		assert.equal(world.execCalls.length, 0, "autoLaunch=false must not launch anything");
 		assert.match(result.message, /自动启动已关闭/);
@@ -1599,8 +1604,8 @@ test("port preference overrides auto discovery; wrong app identity is not accept
 		world.prefs.set("extensions.babeldoc.port", 8790);
 		world.serverUp = true;
 		world.serverPort = 8790;
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(new URL(world.postCalls[0].url).port, "8790");
 		assert.ok(world.healthCalls.every((url) => url.includes(":8790")), "override probes only 8790");
@@ -1613,8 +1618,8 @@ test("port preference overrides auto discovery; wrong app identity is not accept
 			responseText: JSON.stringify({ ok: true, app: "Some Other App", version: "1.0" })
 		});
 		world.prefs.set("extensions.babeldoc.autoLaunch", false);
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, false);
 		assert.equal(world.postCalls.length, 0, "must not POST to a foreign local server");
 	}
@@ -1627,8 +1632,8 @@ test("plugin preferences are read with global=true (extensions.babeldoc.*, not e
 		const custom = String.raw`D:\Custom\BabelDOC Studio.exe`;
 		world.prefs.set("extensions.babeldoc.appPath", custom);
 		world.healthHandler = ({ port, call }) => (port === 8765 && call >= 3 ? "up" : "down");
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(world.execCalls[0].command, custom, "appPath preference must be honoured");
 	}
@@ -1639,8 +1644,8 @@ test("plugin preferences are read with global=true (extensions.babeldoc.*, not e
 		world.prefs.set("extensions.zotero.extensions.babeldoc.port", 8799);
 		world.serverUp = true;
 		world.serverPort = 8765;
-		loadPlugin(world).startup();
-		const result = await loadPlugin(world).internals.openSelectedItems(world.mainWindow);
+		const plugin = loadPlugin(world).startup();
+		const result = await plugin.internals.openSelectedItems(world.mainWindow);
 		assert.equal(result.ok, true);
 		assert.equal(new URL(world.postCalls[0].url).port, "8765");
 		assert.ok(world.healthCalls.every((url) => !url.includes(":8799")), "prefixed key must not be read");
@@ -1860,6 +1865,9 @@ async function main() {
 			console.error("not ok - " + name);
 			const details = error && error.stack ? error.stack : String(error);
 			console.error(details.split("\n").map((line) => "    " + line).join("\n"));
+		}
+		finally {
+			for (const plugin of activePlugins) plugin.shutdown();
 		}
 	}
 	console.log("");

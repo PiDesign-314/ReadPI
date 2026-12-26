@@ -28,14 +28,17 @@ requests from several threads, and the link registry is a small JSON file.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import io
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 import threading
 import time
+import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -51,6 +54,17 @@ ARTIFACT_SCAN_SECONDS = 12.0
 MAX_TITLE = 300
 MAX_DOI = 200
 MAX_CREATORS = 400
+
+# Finished translations are handed back to Zotero through the add-on.  A
+# delivery is identified by the *contents of its metadata plus the file's
+# version*, so re-running a translation creates a new delivery while polling
+# the same finished PDF is idempotent.  The registry records how far each
+# delivery got: imported locally, uploaded by Zotero, or terminally rejected
+# (for example because the parent item was deleted).
+DELIVERY_VARIANTS = ("translation", "dual")
+DELIVERY_LABELS = {"translation": "译文", "dual": "双语对照"}
+DELIVERY_STATES = {"imported", "synced", "failed", "ignored"}
+MAX_DELIVERY_ERROR = 300
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "tools" / "zotero-plugin"
@@ -350,6 +364,30 @@ def _clean_artifact(entry) -> dict | None:
     }
 
 
+def _clean_delivery(entry) -> dict | None:
+    """Only keep fields the delivery protocol understands.
+
+    ``links.json`` is user-editable, so an acknowledgement can never inject
+    arbitrary paths or keys into the registry.
+    """
+    if not isinstance(entry, dict):
+        return None
+    artifact_id = str(entry.get("artifact_id") or "")
+    state = str(entry.get("state") or "")
+    if not re.fullmatch(r"[0-9a-f]{16}", artifact_id) or state not in DELIVERY_STATES:
+        return None
+    attachment_key = str(entry.get("attachment_key") or "")
+    if attachment_key and not _WEBDAV_KEY_RE.fullmatch(attachment_key):
+        attachment_key = ""
+    return {
+        "artifact_id": artifact_id,
+        "state": state,
+        "attachment_key": attachment_key,
+        "error": _text(entry.get("error"), MAX_DELIVERY_ERROR),
+        "updated": float(entry.get("updated") or 0),
+    }
+
+
 def _clean_link(raw) -> dict | None:
     if not isinstance(raw, dict):
         return None
@@ -371,6 +409,15 @@ def _clean_link(raw) -> dict | None:
             cleaned = _clean_artifact(value)
             if cleaned:
                 artifacts[str(key)] = cleaned
+    deliveries = {}
+    stored_deliveries = raw.get("deliveries")
+    if isinstance(stored_deliveries, dict):
+        for variant, value in stored_deliveries.items():
+            if str(variant) not in DELIVERY_VARIANTS:
+                continue
+            cleaned = _clean_delivery(value)
+            if cleaned:
+                deliveries[str(variant)] = cleaned
     last_view = _clean_position(raw.get("last_view"))
     return {
         "id": link_id,
@@ -392,6 +439,7 @@ def _clean_link(raw) -> dict | None:
         "artifacts_scanned": float(raw.get("artifacts_scanned") or 0),
         "positions": positions,
         "artifacts": artifacts,
+        "deliveries": deliveries,
         "last_view": last_view,
     }
 
@@ -494,6 +542,43 @@ def _copy_attachment(source: Path, link_id: str, digest: str) -> tuple[Path, boo
     return target, True
 
 
+def _copy_upload(
+    content: bytes, source_name: str, link_id: str, digest: str
+) -> tuple[Path, bool]:
+    """Write a PDF received from a remote Zotero add-on into this workspace."""
+    target = _import_target(link_id, source_name, digest)
+    try:
+        if target.is_file():
+            try:
+                if file_sha256(target) == digest:
+                    return target, False
+            except ZoteroError:
+                pass
+            target = target.with_name(f"{target.stem}~{digest[:8]}{target.suffix}")
+            if target.is_file():
+                try:
+                    if file_sha256(target) == digest:
+                        return target, False
+                except ZoteroError:
+                    pass
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".upload-" + secrets.token_hex(4))
+        temporary.write_bytes(content)
+        os.replace(temporary, target)
+    except OSError as exc:
+        try:
+            temporary.unlink()
+        except (OSError, UnboundLocalError):
+            pass
+        raise ZoteroError(
+            f"无法把附件保存到 ReadPI 数据目录：{exc}",
+            code="import_failed",
+            status=500,
+            retryable=True,
+        ) from exc
+    return target, True
+
+
 # --------------------------------------------------------------------------- #
 # Importing / linking
 # --------------------------------------------------------------------------- #
@@ -541,15 +626,59 @@ def _clean_meta(payload: dict) -> dict:
     }
 
 
-def import_attachment(payload: dict) -> tuple[dict, bool]:
+def _clean_upload_meta(payload: dict, filename: str) -> dict:
+    """Metadata for a PDF uploaded by the remote Zotero add-on.
+
+    The client's local path is intentionally neither required nor stored: only
+    the safe PDF file name and the allow-listed bibliographic fields cross the
+    network.  The server imports the bytes into this identity's managed folder.
+    """
+    value = payload if isinstance(payload, dict) else {}
+    name = Path(str(filename or value.get("filename") or "")).name
+    if not name.lower().endswith(".pdf"):
+        raise ZoteroError(
+            "Zotero 插件只能上传 PDF 附件。",
+            code="not_pdf",
+            status=415,
+        )
+    return {
+        "path": None,
+        "filename": name,
+        "library_id": _text(value.get("library_id"), 40),
+        "item_key": _text(value.get("item_key") or value.get("itemID"), 40),
+        "attachment_key": _text(value.get("attachment_key") or value.get("attachmentID"), 40),
+        "doi": _text(value.get("doi"), MAX_DOI),
+        "title": _text(value.get("title"), MAX_TITLE),
+        "creators": _text(value.get("creators"), MAX_CREATORS),
+        "year": _text(value.get("year"), 12),
+    }
+
+
+def import_attachment(payload: dict, upload: tuple[str, bytes] | None = None) -> tuple[dict, bool]:
     """Import (or re-link) one Zotero attachment.
 
     Returns ``(record, copied)``.  ``copied`` is False when the same content was
     already inside the app; callers can use it for a friendlier message.
     """
-    meta = _clean_meta(payload)
-    source: Path = meta["path"]
-    digest = file_sha256(source)
+    content: bytes | None = None
+    if upload is not None:
+        filename, raw = upload
+        meta = _clean_upload_meta(payload, filename)
+        content = bytes(raw or b"")
+        if not content.startswith(b"%PDF-"):
+            raise ZoteroError(
+                "上传的附件不是有效的 PDF 文件。",
+                code="not_pdf",
+                status=415,
+            )
+        digest = hashlib.sha256(content).hexdigest()
+        size = len(content)
+        source: Path | None = None
+    else:
+        meta = _clean_meta(payload)
+        source = meta["path"]
+        digest = file_sha256(source)
+        size = int(source.stat().st_size if source.exists() else 0)
     with _lock:
         data = _load_locked()
         link_id = link_id_for(
@@ -576,6 +705,8 @@ def import_attachment(payload: dict) -> tuple[dict, bool]:
         elif shared is not None:
             imported = shared
             copied = False
+        elif content is not None:
+            imported, copied = _copy_upload(content, meta["filename"], link_id, digest)
         else:
             imported, copied = _copy_attachment(source, link_id, digest)
         now = time.time()
@@ -598,10 +729,10 @@ def import_attachment(payload: dict) -> tuple[dict, bool]:
             "title": meta["title"] or previous.get("title", ""),
             "creators": meta["creators"] or previous.get("creators", ""),
             "year": meta["year"] or previous.get("year", ""),
-            "source_path": str(source),
+            "source_path": str(source) if source is not None else "",
             "imported_path": str(imported),
             "content_sha256": digest,
-            "size": int(source.stat().st_size if source.exists() else 0),
+            "size": size,
             "created": created,
             "updated": now,
             "open_count": int(previous.get("open_count") or 0),
@@ -746,6 +877,217 @@ def artifacts_index() -> dict[str, dict[str, str]]:
             if stamp > previous_stamp:
                 entry[variant] = str(path)
     return result
+
+
+# --------------------------------------------------------------------------- #
+# Zotero write-back: finished translations -> the add-on -> Zotero cloud sync
+# --------------------------------------------------------------------------- #
+def parse_delivery_variants(raw=None) -> list[str]:
+    """Normalise the add-on's ``variants`` filter (default: both outputs)."""
+    if raw is None or raw == "" or raw == []:
+        return list(DELIVERY_VARIANTS)
+    values = raw.split(",") if isinstance(raw, str) else list(raw)
+    wanted: list[str] = []
+    for value in values:
+        variant = str(value or "").strip().lower()
+        if not variant:
+            continue
+        if variant not in DELIVERY_VARIANTS:
+            raise ZoteroError(
+                "未知的译文版本，只支持 translation / dual",
+                code="invalid_variant",
+                status=400,
+            )
+        if variant not in wanted:
+            wanted.append(variant)
+    return wanted
+
+
+def _delivery_identity(link_id: str, variant: str, path: Path) -> str | None:
+    """Stable id for one concrete generated PDF (changes on a re-translation)."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    raw = "\0".join(
+        (str(link_id), variant, str(path), str(stat.st_size), str(stat.st_mtime_ns))
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _delivery_title(variant: str, artifact_id: str) -> str:
+    # The short id makes the child recognisable to the add-on after a restart,
+    # so a crash between importing into Zotero and acknowledging it cannot
+    # create a duplicate attachment on the next poll.
+    return f"ReadPI {DELIVERY_LABELS[variant]} · {artifact_id[:8]}"
+
+
+def _delivery_payload(record: dict, variant: str, path: Path, artifact_id: str) -> dict:
+    try:
+        stat = path.stat()
+    except OSError as exc:
+        raise ZoteroError(
+            "译文文件不可用", code="artifact_missing", status=404, detail=str(path)
+        ) from exc
+    previous = (record.get("deliveries") or {}).get(variant) or {}
+    if previous.get("artifact_id") != artifact_id:
+        previous = {}
+    link_id = str(record.get("id") or "")
+    query = urllib.parse.urlencode(
+        {"link_id": link_id, "variant": variant, "artifact_id": artifact_id}
+    )
+    return {
+        "link_id": link_id,
+        "variant": variant,
+        "label": DELIVERY_LABELS[variant],
+        "artifact_id": artifact_id,
+        "title": _delivery_title(variant, artifact_id),
+        "filename": path.name,
+        "size": int(stat.st_size),
+        "modified": float(stat.st_mtime),
+        "library_id": str(record.get("library_id") or ""),
+        "item_key": str(record.get("item_key") or ""),
+        "attachment_key": str(record.get("attachment_key") or ""),
+        "source_title": str(record.get("title") or ""),
+        "download_path": f"/api/zotero/artifact?{query}",
+        "state": str(previous.get("state") or "pending"),
+        "zotero_attachment_key": str(previous.get("attachment_key") or ""),
+    }
+
+
+def _delivery_path(
+    data: dict, link_id: str, variant: str, artifact_id: str
+) -> tuple[dict, Path]:
+    record = (data.get("links") or {}).get(str(link_id or ""))
+    if not isinstance(record, dict):
+        raise ZoteroError("Zotero 关联不存在", code="link_missing", status=404)
+    if variant not in DELIVERY_VARIANTS:
+        raise ZoteroError("未知的译文版本", code="invalid_variant", status=400)
+    imported = _resolve(record.get("imported_path") or "")
+    if imported is None:
+        raise ZoteroError("原附件不存在", code="artifact_missing", status=404)
+    candidate = (artifacts_index().get(imported.stem) or {}).get(variant)
+    path = _resolve(candidate) if candidate else None
+    if path is None or not path.is_file():
+        raise ZoteroError("译文文件不存在", code="artifact_missing", status=404)
+    current = _delivery_identity(str(record.get("id") or ""), variant, path)
+    supplied = str(artifact_id or "").strip().lower()
+    if not current or not re.fullmatch(r"[0-9a-f]{16}", supplied) or not hmac.compare_digest(current, supplied):
+        raise ZoteroError(
+            "译文已更新，请重新获取同步列表",
+            code="artifact_changed",
+            status=409,
+            retryable=True,
+        )
+    return record, path
+
+
+def pending_deliveries(variants=None, retry_failed: bool = False) -> dict:
+    """Finished PDFs for linked Zotero items that are not yet cloud-synced.
+
+    The add-on polls this after Zotero starts.  Scanning the watched folders
+    here (instead of relying only on the job that produced the files) also
+    picks up results already on disk when this feature is installed.
+    """
+    wanted = parse_delivery_variants(variants)
+    with _lock:
+        data = _load_locked()
+        index = artifacts_index()
+        items: list[dict] = []
+        for record in data["links"].values():
+            if not (
+                record.get("library_id")
+                and record.get("item_key")
+                and record.get("attachment_key")
+            ):
+                continue
+            imported = _resolve(record.get("imported_path") or "")
+            if imported is None:
+                continue
+            found = index.get(imported.stem) or {}
+            for variant in wanted:
+                candidate = found.get(variant)
+                path = _resolve(candidate) if candidate else None
+                if path is None or not path.is_file():
+                    continue
+                artifact_id = _delivery_identity(record["id"], variant, path)
+                if not artifact_id:
+                    continue
+                previous = (record.get("deliveries") or {}).get(variant) or {}
+                if previous.get("artifact_id") == artifact_id:
+                    state = previous.get("state")
+                    if state in {"synced", "ignored"}:
+                        continue
+                    if state == "failed" and not retry_failed:
+                        continue
+                items.append(_delivery_payload(record, variant, path, artifact_id))
+    items.sort(key=lambda entry: (entry["modified"], entry["link_id"], entry["variant"]))
+    return {"ok": True, "items": items, "count": len(items)}
+
+
+def delivery_artifact(link_id: str, variant: str, artifact_id: str) -> tuple[Path, dict]:
+    """Resolve one pending artifact for download by the add-on."""
+    with _lock:
+        data = _load_locked()
+        record, path = _delivery_path(data, link_id, variant, artifact_id)
+        return path, _delivery_payload(record, variant, path, artifact_id)
+
+
+def acknowledge_delivery(payload: dict) -> dict:
+    """Record that Zotero imported / cloud-synced (or rejected) a delivery.
+
+    ``imported`` is deliberately not terminal: if Zotero's upload fails, the
+    next poll still sees the artifact and only needs to run sync again.
+    """
+    value = payload if isinstance(payload, dict) else {}
+    link_id = str(value.get("link_id") or "")
+    variant = str(value.get("variant") or "").strip().lower()
+    artifact_id = str(value.get("artifact_id") or "").strip().lower()
+    state = str(value.get("state") or "").strip().lower()
+    if state not in {"imported", "synced", "failed", "ignored"}:
+        raise ZoteroError("未知的同步状态", code="invalid_state", status=400)
+    attachment_key = str(value.get("attachment_key") or "").strip()
+    if state in {"imported", "synced"} and not _WEBDAV_KEY_RE.fullmatch(attachment_key):
+        raise ZoteroError("缺少有效的 Zotero 附件标识", code="invalid_attachment", status=400)
+    if attachment_key and not _WEBDAV_KEY_RE.fullmatch(attachment_key):
+        raise ZoteroError("无效的 Zotero 附件标识", code="invalid_attachment", status=400)
+    error = _text(value.get("error"), MAX_DELIVERY_ERROR)
+    with _lock:
+        data = _load_locked()
+        record, path = _delivery_path(data, link_id, variant, artifact_id)
+        now = time.time()
+        previous = (record.get("deliveries") or {}).get(variant) or {}
+        if previous.get("artifact_id") == artifact_id:
+            attachment_key = attachment_key or str(previous.get("attachment_key") or "")
+        deliveries = dict(record.get("deliveries") or {})
+        entry = {
+            "artifact_id": artifact_id,
+            "state": state,
+            "attachment_key": attachment_key,
+            "error": error,
+            "updated": now,
+        }
+        deliveries[variant] = entry
+        record["deliveries"] = deliveries
+        # Keep the link's artifact table fresh; the result library and status
+        # endpoint both read it without needing another scan.
+        artifacts = dict(record.get("artifacts") or {})
+        original_pages = pdfinfo.page_count(Path(record.get("imported_path") or "")) or 0
+        pages = pdfinfo.page_count(path) or 0
+        mode = ""
+        if variant == "dual" and original_pages and pages:
+            mode = "alternate" if pages >= original_pages * 2 - 1 else "side"
+        artifacts[variant] = {
+            "path": str(path),
+            "pages": pages,
+            "mtime": path.stat().st_mtime,
+            "mode": mode,
+        }
+        record["artifacts"] = artifacts
+        record["artifacts_scanned"] = now
+        data["links"][record["id"]] = record
+        _save_locked(data)
+        return {"ok": True, "delivery": _delivery_payload(record, variant, path, artifact_id)}
 
 
 def variant_for_path(record: dict, path: str | Path) -> str:
@@ -1006,7 +1348,7 @@ def _choose_target(
 # --------------------------------------------------------------------------- #
 # Opening
 # --------------------------------------------------------------------------- #
-def open_link(payload: dict) -> dict:
+def open_link(payload: dict, upload: tuple[str, bytes] | None = None) -> dict:
     """Import the attachment (if needed) and resolve where the reader should go.
 
     Returns everything the HTTP layer needs to build the viewer URL:
@@ -1020,7 +1362,7 @@ def open_link(payload: dict) -> dict:
     # Validate the requested variant before importing: a typo in the API call
     # must not copy a file into the managed folder.
     variant_request = _normalize_read_variant(value.get("variant"))
-    record, copied = import_attachment(value)
+    record, copied = import_attachment(value, upload=upload)
     # New translations may have been produced since the last open; refresh so
     # the remembered "last read" variant is up to date.
     with _lock:
@@ -1212,12 +1554,19 @@ def status() -> dict:
     links = sorted(
         data["links"].values(), key=lambda item: item.get("updated") or 0, reverse=True
     )
+    delivery_counts = {state: 0 for state in DELIVERY_STATES}
+    for record in links:
+        for entry in (record.get("deliveries") or {}).values():
+            state = str(entry.get("state") or "")
+            if state in delivery_counts:
+                delivery_counts[state] += 1
     return {
         "ok": True,
         "enabled": True,
         "imports_dir": str(imports_dir()),
         "link_count": len(links),
         "links": [_link_summary(record) for record in links[:20]],
+        "deliveries": delivery_counts,
         "plugin": {
             "available": plugin_available(),
             "version": plugin_version(),

@@ -483,12 +483,22 @@ def _note(value, category_ids: set[str], used: set[str]) -> dict | None:
         category_id = ""
     created = _epoch(value.get("created"))
     updated = _epoch(value.get("updated")) or created
+    plain_body = _clean_body(value.get("body"))
+    rich_html = sanitize_html(value.get("body_html"))
+    # The rich HTML is the source of truth for a formatted note.  Older or
+    # partially-written records can leave ``body`` empty/stale, which used to
+    # make the note list show no preview at all.  Derive the searchable plain
+    # text on every read so previews/search stay in step with the editor.
+    if rich_html:
+        derived = html_to_text(rich_html)
+        if derived:
+            plain_body = derived
     return {
         "id": note_id,
         "title": _clean_title(value.get("title")),
-        "body": _clean_body(value.get("body")),
+        "body": plain_body,
         # 旧笔记没有这个字段，补空字符串保持结构一致。
-        "body_html": sanitize_html(value.get("body_html")),
+        "body_html": rich_html,
         "category_id": category_id,
         "source": _source(value.get("source")),
         "created": created,

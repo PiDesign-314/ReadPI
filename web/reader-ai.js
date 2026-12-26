@@ -1046,7 +1046,7 @@
       return "这个命令行工具还没安装：安装并登录后重试，或在「模型设置」里选择 API。";
     }
     if (/(api[_ ]?key|密钥|401|403|unauthorized|invalid api)/i.test(text)) {
-      return "在「模型设置」里填写 API Key（只加密保存在本机）后重试。";
+      return "在「模型设置」里填写 API Key 后重试。";
     }
     if (/(超时|timeout|timed out)/i.test(text)) {
       return "模型响应太慢：可以重试，或在「模型设置」里换更快的模型。";
@@ -1125,7 +1125,7 @@
 
   async function request(url, body, timeoutMs) {
     const controller = typeof AbortController === "function" ? new AbortController() : null;
-    const tracked = url === "/api/reader/ask";
+    const tracked = url === "api/reader/ask";
     if (tracked && controller) state.abort = controller;
     const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs || 30000) : 0;
     try {
@@ -1219,7 +1219,7 @@
     };
     if (pendingImages.length) body.images = pendingImages;
 
-    const result = await request("/api/reader/ask", body, REQUEST_TIMEOUT);
+    const result = await request("api/reader/ask", body, REQUEST_TIMEOUT);
 
     if (pending) pending.remove();
     if (state.cancelled) {
@@ -1485,7 +1485,7 @@
   }
 
   async function refreshStatus(manual) {
-    const result = await request("/api/ai/status", undefined, SETTINGS_TIMEOUT);
+    const result = await request("api/ai/status", undefined, SETTINGS_TIMEOUT);
     if (!result.ok) {
       state.status = null;
       state.statusNote = result.error || "";
@@ -1513,7 +1513,7 @@
   }
 
   async function refreshSettings() {
-    const result = await request("/api/ai/settings", undefined, SETTINGS_TIMEOUT);
+    const result = await request("api/ai/settings", undefined, SETTINGS_TIMEOUT);
     if (!result.ok) return;
     state.settings = mergeSettings(state.settings, result.data || {});
     updateProviderUI();
@@ -1560,8 +1560,8 @@
   }
 
   function noteHtml() {
-    if (!state.settings.api_key_set) return "尚未保存 API Key；只用本机 CLI 时可以不填。";
-    return "API Key 已加密保存在本机。";
+    if (!state.settings.api_key_set) return "尚未保存 API Key。";
+    return "API Key 已保存到当前工作区。";
   }
 
   function renderSettings() {
@@ -1691,7 +1691,7 @@
     setSettingsBusy(true);
     showNote("保存中…", "");
     const result = await request(
-      "/api/ai/settings",
+      "api/ai/settings",
       {
         provider: form.provider,
         model: form.model,
@@ -1730,7 +1730,7 @@
     setSettingsBusy(true);
     showNote("正在测试连接…", "");
     const result = await request(
-      "/api/test-connection",
+      "api/test-connection",
       { base_url: form.base_url, model: form.model, api_key: form.api_key || "" },
       30000
     );

@@ -51,7 +51,7 @@ SHA_MISMATCH_ERROR = "SHA-256 校验失败，下载的文件可能不完整，�
 
 # ``core`` must not import ``app`` at module level (app imports this module);
 # the version is resolved lazily so tests and the app always agree.
-FALLBACK_VERSION = "1.9.1"
+FALLBACK_VERSION = "1.11.0"
 _UA_SUFFIX = "(+https://github.com/PiDesign-314/ReadPI)"
 
 _VERSION_RE = re.compile(r"(\d+(?:\.\d+)*)")

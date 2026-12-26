@@ -37,11 +37,14 @@ HARNESS = ROOT / "tests" / "zotero_plugin_harness.mjs"
 BOOTSTRAP = PLUGIN_DIR / "bootstrap.js"
 
 PLUGIN_ID = "babeldoc-studio@pidesign.local"
-EXPECTED_VERSION = "1.0.7"
+EXPECTED_VERSION = "1.4.0"
 PREF_KEYS = {
     "extensions.babeldoc.launchInfoPath": "",
     "extensions.babeldoc.appPath": "",
     "extensions.babeldoc.host": "",
+    "extensions.babeldoc.token": "",
+    "extensions.babeldoc.syncTranslations": True,
+    "extensions.babeldoc.syncDual": True,
     "extensions.babeldoc.port": "",
     "extensions.babeldoc.autoLaunch": True,
     "extensions.babeldoc.passPage": True,
@@ -171,8 +174,9 @@ def test_bootstrap_uses_the_documented_api_surface():
     assert "successCodes: false" in code
     assert "/api/zotero/open" in code
     assert "/api/health" in code
-    # The app opens the reader window itself; the add-on must not disable it.
-    assert "open_window" not in code
+    # Only remote uploads suppress the host window. Local JSON keeps the default.
+    assert code.count("open_window") == 1
+    assert "metadata.open_window = false" in code
 
     # Page numbers are converted to the server's 1-based scheme.
     assert "pageIndex + 1" in code

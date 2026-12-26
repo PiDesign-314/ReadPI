@@ -215,6 +215,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.rn-card-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.rn-card-preview.empty { font-style: italic; opacity: 0.8; }
 .rn-card-meta {
   font-size: 11px;
   color: var(--text-3);
@@ -553,7 +564,8 @@
 }
 .rn-source[hidden] { display: none !important; }
 .rn-source-tag {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   padding: 0;
   border: none;
   background: transparent;
@@ -562,10 +574,13 @@
   font-weight: 650;
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .rn-source-tag:hover { text-decoration: underline; }
 .rn-source-quote {
   color: var(--text-2);
+  flex: 1 1 auto;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;

@@ -4,7 +4,7 @@
 
 <h1>ReadPI</h1>
 
-<p><strong>把 PDF 翻译，保留公式、图表和原始排版；Zotero文献库互联、AI 助读、笔记与批注在同一个本地窗口完成。</strong></p>
+<p><strong>从 Zotero 打开论文，对照原文读译文，随手标注并整理笔记。</strong></p>
 
 <p>
   <a href="https://github.com/PiDesign-314/ReadPI/releases/latest">
@@ -13,39 +13,35 @@
     <img src="https://img.shields.io/github/downloads/PiDesign-314/ReadPI/total?label=downloads" alt="Downloads"></a>
   <a href="https://github.com/PiDesign-314/ReadPI">
     <img src="https://img.shields.io/github/stars/PiDesign-314/ReadPI?style=flat" alt="Stars"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4" alt="Platform">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Web-0078D4" alt="Platform">
   <img src="https://img.shields.io/badge/powered%20by-BabelDOC-6f42c1" alt="BabelDOC">
 </p>
 
 </div>
 
-ReadPI 是一个面向 **PDF 论文 / 技术文档** 的本地翻译与阅读工作台。底层调用
-[BabelDOC](https://github.com/funstory-ai/BabelDOC) 完成版面分析与重排，上层是本项目自研的
-**Apple HIG 风格界面**、PDF.js 阅读器、AI 助读、富文本笔记与 **Zotero 接入**。
+ReadPI 把 PDF 翻译、双语阅读和文献管理放在同一个工作区。你可以拖入 PDF，也可以从 Zotero 当前页继续读。[BabelDOC](https://github.com/funstory-ai/BabelDOC) 负责分析版面、重排译文，尽量保留公式和图表。阅读时可以选中文字向 AI 提问，点击回答中的页码回到原文，再把引用和想法整理成笔记。
 
-从「拖入 PDF」到「对照阅读、提问、记笔记、做批注」都在一个应用里完成；PDF、批注、笔记和 API Key
-默认只留在本机。
+**当前源码 v1.11.0** · [从源码运行](#从源码运行) · [Zotero 插件 1.4.0](https://github.com/PiDesign-314/ReadPI/raw/refs/heads/main/dist/babeldoc-zotero-1.4.0.xpi) · [更新日志](CHANGELOG.md)
 
-- **免安装版**：Windows x64 ZIP，内置 Python、BabelDOC、离线模型与字体，解压即用。
-- **本地优先**：Flask 本地服务 + Edge 应用窗口；API Key 用 Windows DPAPI 加密，论文与笔记不出本机。
-- **任意 OpenAI 兼容模型**：DeepSeek、智谱 GLM、Google Gemini、OpenRouter、Ollama、自定义网关；另有内置 Google 免费翻译。
-- **Zotero 一键阅读**：在 Zotero 文献列表右键或 PDF 阅读器点「在 ReadPI 中阅读」，自动接入 PDF 并定位到当前页；重复打开复用已有译文、笔记、批注与阅读进度。
-- **AI 助读**：选中原文右键引用提问，回答用 `p.N` 标出论文依据，点一下回到原文；默认直接调用本机已登录的 Codex / Kimi / Claude CLI，无需 API Key。
-- **笔记与 AI 帮写**：划词、AI 回答或手动新建都能存成笔记；独立悬浮窗口、来源关联、Markdown / HTML 导出，AI 帮写先给建议、确认后才写入正文。
-- **完整的阅读与批注**：左右双语、八色高亮与六种样式、手绘下划线、便签、页面文字、页边距批注、术语库与结果库，批注支持 `Ctrl+Z` 撤销。
-- **译文完整性防护**：空译文自动重试并拒绝写回，逐段记录译文状态；结果页对空白译页给出页号告警，可一键用兼容模式重译。
+### 选择使用方式
 
-> [!TIP]
-> **v1.9.4 主要更新**：译文未生成不再显示「翻译完成」（模型调用全部失败时判为失败并给出排查提示）·
-> 模型单价自动同步官网 / OpenRouter / models.dev，可手动覆盖 · 扫描版 PDF 的整页底图不再与译文叠字 ·
-> React Bits Dock 导航、顶部标题防重叠、返回翻译页恢复进度 · Zotero 插件 1.0.7 支持远程服务器与 WebDAV 附件。
-> 完整列表见 [CHANGELOG.md](CHANGELOG.md)。
+| | Windows 桌面版 | 自托管共享版 |
+| --- | --- | --- |
+| 打开方式 | 下载 [Windows 发行包](https://github.com/PiDesign-314/ReadPI/releases) 或从源码启动 | 用电脑或手机浏览器打开部署者提供的 HTTPS 地址 |
+| 文件与笔记 | 保存在这台电脑的用户目录 | 保存在服务器上，访客凭浏览器 Cookie 返回自己的工作区 |
+| Zotero | 服务器地址留空，插件自动查找本机应用 | 填入服务地址和工作区连接码，按需上传选中的 PDF |
+| AI 助读 | 可用本机已登录的 CLI 或模型 API | 公网访客使用自己的云端 API，无法调用服务器上的 CLI 或内网模型 |
 
-> [!NOTE]
-> 没有 API Key 也能试用：翻译设置里选择「Google 翻译（免费）」，或在本机运行 Ollama。
-> Google 免费接口为非官方接口，可能限流，适合预览排版；论文级术语统一建议使用付费模型或术语库。
+Windows 下载包的版本以 Releases 页面为准。要使用下列全部功能，请确认应用版本为 **1.11.0**，并安装对应的 Zotero 插件。
 
-[更新日志](CHANGELOG.md) · [使用说明](使用说明.txt) · [Zotero 集成](docs/ZOTERO-INTEGRATION.md) · [上游 BabelDOC](https://github.com/funstory-ai/BabelDOC) · [支持语言](https://funstory-ai.github.io/BabelDOC/supported_languages/)
+### 这一版可以做什么
+
+- **一次选多篇论文**。拖入多个 PDF，或在结果库勾选 Zotero 文献，按顺序翻译。账单页可以查看每篇的 Token 用量、预估费用和预算趋势，支持导出 CSV。费用以服务商实际结算为准。
+- **边读边核对**。左右对照原文和译文，按目录跳转，给段落加高亮、手绘下划线或页边批注。手机上可以收起侧栏，点选文字后在底部编辑批注。
+- **把译文带回 Zotero**。在文献信息栏查看摘要、标签和笔记。插件可把译文和双语 PDF 加为原条目的子附件，并在已回传的译文上双向同步支持的批注。
+- **继续写笔记**。从笔记库直接打开编辑器，插入原文引用或 AI 回答。AI 帮写的修改由你确认后写入，笔记可导出为 Markdown 或 HTML。
+
+[使用说明](使用说明.txt) · [Zotero 配置](docs/ZOTERO-INTEGRATION.md) · [支持语言](https://funstory-ai.github.io/BabelDOC/supported_languages/)
 
 ## 界面预览
 
@@ -70,91 +66,42 @@ ReadPI 是一个面向 **PDF 论文 / 技术文档** 的本地翻译与阅读工
 1. 打开 [Releases](https://github.com/PiDesign-314/ReadPI/releases/latest)，下载
    **`BabelDOC-Studio-Windows-x64.zip`**（不要下载 GitHub 自动生成的 Source code ZIP）。
    > 安装包沿用 `BabelDOC-Studio-*` 文件名，数据目录也继续使用 `BabelDOC-Studio`，这样从旧版本升级不会丢设置、批注和译文。
-2. **先解除锁定再解压**（Windows 11 尤其重要）：右键 ZIP → 属性 → 常规 → 勾选「解除锁定」→ 确定，
-   再解压到一个有写入权限的目录。也可以在 PowerShell 里解压，见下面的
-   [解压与「智能应用控制」](#解压与智能应用控制)。包内已包含 Python、BabelDOC、依赖、离线模型与字体。
-3. 双击 **`Start.bat`** 启动。应用会启动本地服务并打开 Edge / Chrome 应用窗口。
-   （包里的 `BabelDOC Studio.exe` 是给代码签名预留的启动器，签名版会以它为默认入口；当前未签名版本在
-   开启 SAC 的机器上更容易被拦，优先用 `Start.bat`。）
+2. 核对下载来源，将 ZIP 完整解压到有写入权限的目录。包内包含 Python、BabelDOC、依赖、离线模型与字体。
+3. 双击 **`Start.bat`**，等待本地服务启动并打开 Edge 或 Chrome 窗口。
 4. 上传 PDF，选择翻译服务并填入 API Key（或选择 Google 免费翻译），点击「开始翻译」。
 
 > [!NOTE]
-> 当前安装包**未做代码签名**，可能遇到两种 Windows 拦截：SmartScreen 的「未知发布者」
-> （点「更多信息 → 仍要运行」即可），以及 Windows 11 **智能应用控制**（没有白名单，处理方式见下一节）。
+> 如果 Windows 阻止启动，请先核对来源并查看[启动排查说明](docs/SMART-APP-CONTROL.md)。
 > 升级时不用自己盯 Releases：ReadPI 启动后会在顶栏提示「有新版本」，点开即可看更新说明并下载
 > （见 [检查更新](#检查更新)）。手动更新时先关闭旧程序，把新版本解压到新目录再启动即可；
 > 设置、术语库、批注和译文数据与程序目录分开保存。
 
-### 解压与智能应用控制
-
-Windows 11 的**智能应用控制（SAC）** 会拦截从网上下载的脚本和未签名程序。用资源管理器直接解压时，
-ZIP 的「来自 Internet」标记会复制到每个文件，脚本和没有签名的程序都可能被拦，提示
-「智能应用控制已阻止可能不安全的文件 / 应用」。按下面顺序处理：
-
-1. **清掉「来自 Internet」标记**：解压前右键 ZIP → 属性 → 勾选「解除锁定」；已经解压过的，在解压
-   目录里打开 PowerShell 执行
-   `Get-ChildItem -Recurse -File -ErrorAction SilentlyContinue | Unblock-File`（直接粘贴命令，不要存成
-   `.ps1` 再运行）。这一步能解决大多数「文件被阻止」的提示。
-
-   > 其实多数情况下**不需要手动输入命令**：包里的 `BabelDOC Studio.exe` 和 `Start.bat` 首次运行时会
-   > 自动清掉整个目录的「来自 Internet」标记（完成后写 `.babeldoc-unblocked` 标记，之后跳过）。
-   > 但如果 Windows 直接拦住了启动器/脚本本身，它们就没机会执行，仍需先手动解锁被拦的那一个文件。
-2. **换一种解压方式**：`Expand-Archive` 或 `tar -xf` 解压不会传播 Internet 标记：
-
-   ```powershell
-   Expand-Archive -LiteralPath "$env:USERPROFILE\Downloads\BabelDOC-Studio-Windows-x64.zip" `
-     -DestinationPath "$env:USERPROFILE\Documents\BabelDOC-Studio"
-   ```
-
-3. **如果提示变成「已阻止可能不安全的应用」**：说明 SAC 拦的是未签名的程序（`pythonw.exe`、
-   `*.pyd`，以及包里的 `BabelDOC Studio.exe`）。SAC 没有白名单，只能在「设置 → 隐私和安全性 →
-   Windows 安全中心 → 应用和浏览器控制 → 智能应用控制」里关闭它（会降低系统防护，旧版 Windows
-   关闭后要重装系统才能再开启），或等待签名版。
-
-> [!NOTE]
-> `BabelDOC Studio.exe` 是普通可执行文件，可以参与代码签名；`Start.bat` 是脚本，没法签名。
-> **未签名版本**：优先双击 `Start.bat`（它首次运行会自动清掉包内其余文件的标记）；如果它自己被
-> 拦住了，先只解锁 `Start.bat`（右键 → 属性 → 解除锁定）再运行，剩下的交给它处理。
-> **签名版发布后**：直接双击 `BabelDOC Studio.exe` 就能通过 SAC。维护者签名流程见
-> [docs/SMART-APP-CONTROL.md](docs/SMART-APP-CONTROL.md)。
-
-完整的排查步骤、原理和维护者签名清单见
-[Windows 智能应用控制排查](docs/SMART-APP-CONTROL.md)；解压目录里也附带了一份
-`启动失败看这里.txt`。
-
 ### 从源码运行
 
-前置条件：
-
-- Windows 10/11 x64
-- Python 3.10+
-- 已安装 BabelDOC 命令：
-
-```powershell
-uv tool install babeldoc
-# 或
-pip install babeldoc
-```
-
-安装依赖并启动：
+建议使用 Windows x64 和 Python 3.12。在 PowerShell 中运行以下命令，依赖版本与仓库的便携包构建保持一致。
 
 ```powershell
 git clone https://github.com/PiDesign-314/ReadPI.git
 cd ReadPI
-pip install flask pymupdf
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-portable.txt
 python app.py
 ```
 
-也可以双击仓库里的 `启动.bat`。调试时：
+如只需浏览器界面，在启动命令末尾加 `--server-only`。默认访问 `http://127.0.0.1:8765/`，端口被占用时以启动输出为准。访问 `/api/health` 可以检查版本。
 
-```powershell
-python app.py                 # 启动服务并打开应用窗口
-python app.py --server-only   # 只启动本地服务，用浏览器访问 http://127.0.0.1:8765
-```
+### 使用共享版
 
-> [!NOTE]
-> 在开启智能应用控制的 Windows 11 上，源码运行也可能被拦：`PyMuPDF` 等扩展模块（`.pyd`）
-> 没有签名。处理方式见 [docs/SMART-APP-CONTROL.md](docs/SMART-APP-CONTROL.md)。
+打开部署者提供的地址即可使用。**请保留浏览器的站点数据**。清除 Cookie、使用无痕窗口或改用其他浏览器，可能会进入新的工作区。重要文件和笔记请及时导出，只向可信的服务器提交文献和 API Key。
+
+部署者可通过环境变量 `READPI_MULTIUSER=1` 开启多工作区模式，并用 `--server-only` 启动。该开关只管理工作区，无法代替登录或访问控制。服务保持监听回环地址。对外提供访问前，请在可信反向代理上完成以下配置。
+
+- 使用 HTTPS 和访问控制。子路径部署时剥离转发前缀，将会话 Cookie 的 Path 限定在对应路径，并设置 Secure。
+- 覆盖客户端传入的 `X-Real-IP` 和 `X-ReadPI-Public`。公网入口将后者固定为 `1`，确保访客不会被识别为受信任的私网所有者。
+- 公网入口禁止转发应用的 `/api/admin/` 和 `/api/google/` 路径。验证访客与所有者的数据隔离后再开放访问。
+
+同一实例一次处理一篇翻译任务。批量队列保存在内存中，服务重启后需重新提交未完成的任务。
 
 ### 第一次翻译
 
@@ -169,7 +116,7 @@ python app.py --server-only   # 只启动本地服务，用浏览器访问 http:
 
 ### 检查更新
 
-ReadPI 会在启动时自动检查一次新版本，发现更新时直接在窗口里提示，不用自己去 GitHub 比对版本号：
+桌面版 ReadPI 会在启动时自动检查一次新版本，发现更新时直接在窗口里提示，不用自己去 GitHub 比对版本号：
 
 - **顶部提示**：发现新版本时，顶栏右侧会出现「有新版本 vX.Y.Z」按钮；没有新版本时它不占位置。
 - **看更新说明**：点开提示会显示「当前 vA.B.C → 最新 vX.Y.Z」、发布日期和这一版的更新说明；
@@ -217,7 +164,7 @@ ReadPI 会在启动时自动检查一次新版本，发现更新时直接在窗�
 > [!TIP]
 > 初次翻译需要下载版面分析模型和字体，耗时与网速有关；之后会复用本机缓存。
 
-### 免费与本地模型
+### 桌面版的免费与本地模型
 
 | 服务 | 需要 Key | 说明 |
 | --- | :---: | --- |
@@ -243,7 +190,7 @@ ReadPI 会在启动时自动检查一次新版本，发现更新时直接在窗�
 - **撤销与重做**：高亮、便签、页面文字、画笔、删除、改色与批注文字修改都进入撤销栈，支持 `Ctrl+Z` / `Ctrl+Shift+Z`（macOS 为 `⌘Z`）。
 - **纸面与水墨屏**：原色、暖纸、浅绿、雾蓝、浅粉、水墨屏等纸面；水墨屏只把页面转灰，批注颜色保持原样。
 - **反色阅读**：一键把 PDF 页面切成深色背景、浅色文字，仅改变显示，不修改文件也不影响导出；开关状态会记住。
-- **导出**：批注自动保存在本机，可导出 Markdown，或导出带标准 PDF 注释的副本（`Ctrl+S`）。
+- **导出**：批注自动保存在当前工作区，可导出 Markdown，或导出带标准 PDF 注释的副本（`Ctrl+S`）。
 
 <div align="center">
   <img src="docs/screenshots/reader-margin.png" width="92%" alt="页边距批注"/>
@@ -273,10 +220,10 @@ ReadPI 会在启动时自动检查一次新版本，发现更新时直接在窗�
 阅读器右上角的「AI 助读」把「选中一句 → 提问 → 回到原文」串成一步：
 
 - **引用提问**：在正文里选中一句，右键选「引用提问…」，选中的原文会作为引用卡片带进右侧面板；可以直接问「这个结论有实验支撑吗？」，也可以用推荐问题里的「解释这段」「它和上下文矛盾吗？」。
-- **回答带出处**：回答中的每个论断后面都有 `p.N` 出处芯片，点一下回到对应页并闪烁高亮原文；回答末尾还有「依据」列表（页码 + 章节 + 原文片段）。片段由本机从 PDF 文本里检索补全，不是让模型自由编页码。
-- **模型来源**：默认自动检测本机已登录的 **Codex CLI / Kimi Code CLI / Claude Code** 并直接调用，不需要 API Key；也可以在面板的「模型设置」里改用任意 OpenAI 兼容接口（Base URL、模型名、API Key），Key 用 Windows DPAPI 加密保存。CLI 未安装或未登录时会给出具体提示。
+- **回答带出处**：回答中的每个论断后面都有 `p.N` 出处芯片，点一下回到对应页并闪烁高亮原文；回答末尾还有「依据」列表（页码 + 章节 + 原文片段）。片段由 ReadPI从 PDF 文本里检索补全，不是让模型自由编页码。
+- **模型来源**：桌面版支持已登录的 Codex CLI、Kimi Code CLI、Claude Code 或兼容 OpenAI 的接口。公网访客需自行配置云端模型 API。
 - **自动目录**：左侧新增「目录」页签。优先读 PDF 自带书签；没有书签时按字号、加粗、编号和常见章节名自动识别标题（含双栏论文的阅读顺序）。点击条目跳页并高亮标题，滚动时自动高亮当前章节，支持按标题过滤和「重新识别」。
-- **隐私**：提问时只把检索到的相关原文片段（约 1 万字以内）发送给你选择的模型；PDF、批注、AI 会话记录都留在本机。
+- **隐私**：提问时只把检索到的相关原文片段（约 1 万字以内）发送给你选择的模型。共享版的 PDF、批注和会话记录保存在相应服务器工作区。
 
 <div align="center">
   <img src="docs/screenshots/reader-ai.png" width="92%" alt="AI 助读：引用提问与出处"/>
@@ -288,20 +235,12 @@ ReadPI 会在启动时自动检查一次新版本，发现更新时直接在窗�
 
 ### Zotero 集成
 
-运行 ReadPI 1.9.4，在「翻译设置 → Zotero 集成」下载并安装[插件 1.0.7](dist/babeldoc-zotero-1.0.7.xpi) 后，
-Zotero 顶部 ReadPI 图标提供「翻译 / 阅读 / 打开结果库」；原有的右键阅读入口也保留。
+1. 从 ReadPI 首页的 Zotero 卡片下载插件，或下载 [babeldoc-zotero-1.4.0.xpi](https://github.com/PiDesign-314/ReadPI/raw/refs/heads/main/dist/babeldoc-zotero-1.4.0.xpi)。在 Zotero 7–10 打开「工具 → 插件 → 齿轮 → 从文件安装」。
+2. **使用本机服务**时，保留空白的服务器地址和连接码。**连接公网共享版**时，在网页点击「连接当前工作区」，将完整 HTTPS 地址（含子路径）和生成的连接码填入「Zotero → 设置 → ReadPI」，点击「检测」。连接码可访问你的工作区，请勿分享，可在 ReadPI 设置中断开。
+3. 在 Zotero 选中有 PDF 附件的文献，点击顶部 ReadPI 图标选择「阅读」或「翻译」。远程文库中标有「待在 Zotero 打开」的条目需要先在 Zotero 打开一次，插件才会上传该 PDF。
 
-- **入口**：文献列表右键、PDF 阅读器工具栏按钮、阅读器页面右键；只对本地 PDF 附件显示。
-- **直接翻译**：用 Studio 已保存的设置启动所选 PDF 的翻译任务，打开进度页。
-- **Zotero 文库**：结果库显示 Zotero 嵌套文件夹和带本地 PDF 的文献，可搜索、阅读或翻译；插件自动同步只读快照。
-- **版本检查**：插件优先连接支持 Zotero 接口的新版 Studio；检测到占用端口的旧版会给出明确提示。
-- **自动接入**：首次打开会把 PDF 复制到应用的数据目录（不改动 Zotero 原件），并建立与文献、附件的关联；不需要导出或再次上传。应用没启动时会自动启动或引导启动。
-- **不重复、不丢成果**：同一附件按 `libraryID + itemKey + attachmentKey` 关联（内容哈希兜底），重复打开复用同一条记录，译文、笔记、批注和阅读位置都保留。
-- **位置衔接**：从阅读器发起定位到当前页；从列表发起恢复上次读到的页。译文/双语按页映射，无法准确对应时回退到原文对应页。
-- **阅读版本切换**：「阅读 ▾」可分别打开原文、仅译文或左右对照译文（只列出实际存在的版本）。
-- **安装**：在「翻译设置 → Zotero 集成」里下载插件，Zotero → 工具 → 插件 → 从文件安装。完整说明与排查见 [docs/ZOTERO-INTEGRATION.md](docs/ZOTERO-INTEGRATION.md)。
-
-Zotero 文库快照是单向只读同步；Studio 不会编辑 Zotero 的文献、文件夹或原 PDF。
+> [!IMPORTANT]
+> 远程模式会同步文库快照，包括文件夹、文献字段、标签和部分条目笔记。打开或翻译时，插件把所选 PDF 的内容上传到服务器，不发送本机文件路径。译文和双语版默认会作为子附件回传，再由 Zotero 自己同步到云端。可以在插件设置中关闭自动回传。详见 [Zotero 配置与排查](docs/ZOTERO-INTEGRATION.md)。
 
 <div align="center">
   <img src="docs/screenshots/zotero-library-light.png" width="88%" alt="结果库中的 Zotero 文库"/>
@@ -313,7 +252,7 @@ Zotero 文库快照是单向只读同步；Studio 不会编辑 Zotero 的文献�
 
 - 底部文字格式条可改颜色、字号和字体。
 - 字体浮层按「全部 / 我安装的 / 系统」分组（参考 Figma 的分类方式），支持搜索与预览。
-- 可导入 `.ttf` / `.otf` / `.ttc` 字体，例如中文手写体；导入字体只保存在本机，不会进入仓库或安装包。
+- 可导入 `.ttf` / `.otf` / `.ttc` 字体，例如中文手写体；导入字体保存在运行 ReadPI 的设备上，不会进入仓库或安装包。
 - 文字四周的虚线框可拖动和缩放；位置与字号按 PDF 坐标保存，刷新后保持。
 
 ### 术语库与结果库
@@ -336,6 +275,8 @@ Zotero 文库快照是单向只读同步；Studio 不会编辑 Zotero 的文献�
   <img src="docs/screenshots/settings.png" width="76%" alt="完整设置"/>
 </div>
 
+以下是 **Windows 桌面版** 的默认数据位置。共享版数据位于服务器的相应工作区。
+
 | 内容 | 路径 |
 | --- | --- |
 | 设置（含 DPAPI 加密的 Key） | `%APPDATA%\BabelDOC-Studio\settings.json` |
@@ -345,25 +286,22 @@ Zotero 文库快照是单向只读同步；Studio 不会编辑 Zotero 的文献�
 | 拖拽上传的临时 PDF | `%APPDATA%\BabelDOC-Studio\uploads\` |
 | Zotero 接入的 PDF 与关联记录 | `%APPDATA%\BabelDOC-Studio\zotero\` |
 | 结果库附加目录与合集 | `%APPDATA%\BabelDOC-Studio\library.json` |
+| 翻译账单 | `%APPDATA%\BabelDOC-Studio\billing.json` |
 | 默认输出目录 | `%USERPROFILE%\Documents\BabelDOC-Studio` |
 
-- API Key 使用 Windows DPAPI 加密保存，明文不会出现在 `settings.json`。
-- 翻译和阅读都在本机完成；只有调用在线模型时才会把文本发送给对应服务商。
+- Windows 桌面版使用 DPAPI 保护 API Key。其他平台的存储方式可能不同。
+- 调用在线翻译或 AI 服务时，相关文本会发送给所选服务商。
 - 导出带批注 PDF 时会写入标准注释，原 PDF 文件不会被修改。
 
 ## 常见问题
 
 ### 启动时提示「智能应用控制已阻止…」怎么办？
 
-这是 Windows 11 **智能应用控制（SAC）** 的拦截，不是安装包损坏。先用
-[解压与「智能应用控制」](#解压与智能应用控制) 里的办法清掉文件的「来自 Internet」标记；
-如果提示变成「已阻止可能不安全的应用」，说明 SAC 拦的是未签名的 `pythonw.exe` / `*.pyd`，
-SAC 没有白名单，只能关闭它或使用签名版。完整的排查步骤见
-[docs/SMART-APP-CONTROL.md](docs/SMART-APP-CONTROL.md)。
+请先核对安装包来源和版本。如果 Windows 阻止运行，查看 [智能应用控制排查说明](docs/SMART-APP-CONTROL.md)，或使用上面的源码启动方式。
 
 ### 没有 API Key 可以用吗？
 
-可以。翻译设置里选择「Google 翻译（免费）」即可预览排版；也可以在本机安装 Ollama
+在桌面版可以。翻译设置里选择「Google 翻译（免费）」即可预览排版；也可以在本机安装 Ollama
 并使用任意非空字符串作为 API Key。免费选项的质量和稳定性不如付费大模型。
 
 ### Google 翻译报错或一直排队？
@@ -391,8 +329,7 @@ v1.8.1 起会在任务结束后检查产物：空译文会被拦截、重试或�
 
 ### 笔记会不会被上传？
 
-不会自动上传。笔记保存在 `%APPDATA%\BabelDOC-Studio\notes.json`；只有你点击「AI 帮写」的某个动作时，
-当前笔记或选中文本才会发送给你配置的模型。AI 助读同理，只发送检索到的相关原文片段。
+桌面版将 ReadPI 笔记保存在本机，共享版保存在服务器。使用 AI 帮写时，相关笔记内容会发给所选模型。连接远程 Zotero 时，文库快照也可能包含 Zotero 条目下的笔记摘要。
 
 ### 支持 macOS / Linux 吗？
 
@@ -424,14 +361,14 @@ Zotero 接入也只复制 PDF，不改动 Zotero 原件。
 CLI / Python API；普通读者要完成一次舒服的论文翻译，还需要自己准备运行环境、模型 Key、术语表，
 再找外部阅读器查看译文和做批注。
 
-ReadPI 把这条链路收进一个本地桌面应用：
+ReadPI 把这条链路整合进同一个工作区：
 
 - 用本地 Flask 服务封装 BabelDOC，提供可视化任务、阶段进度、产物归档、完整性校验和费用统计；
 - 内置 PDF.js 阅读器，把「翻译 → 对照阅读 → 高亮/便签/页边距批注 → 导出」放在同一个窗口；
 - 把 AI 助读、自动目录、富文本笔记和 AI 帮写接进阅读流程，让「读不懂」到「记下来」不需要切换应用；
 - 用 Zotero 插件把文献管理里的 PDF 直接带进来，复用已有译文、笔记和阅读进度；
 - 用 Apple HIG 风格重做设置、结果库和阅读工具坞，减少命令行参数和配置文件的心智负担；
-- 所有数据默认留在本机，在线模型只负责翻译文本和回答提问。
+- 支持本机使用，也支持在自托管服务器上按工作区保存文献、笔记和账单。
 
 ## 路线图
 
@@ -461,11 +398,11 @@ ReadPI 把这条链路收进一个本地桌面应用：
 6. 阅读器按视口附近懒加载页面，刚滚动到新页时文字层可能有一小段补齐延迟。
 7. 页面文字导出到 PDF 时使用兼容字体，可能与阅读器中选择的本地字体略有差异。
 8. 目前只提供 Windows 字体列表；macOS / Linux 会回退到系统通用字库。
-9. AI 助读默认调用本机已登录的 Codex / Kimi / Claude CLI；未安装或未登录时，需要在面板里改用 API Key，或先在终端完成对应 CLI 的登录。
+9. 桌面版 AI 助读默认调用本机已登录的 Codex / Kimi / Claude CLI；未安装或未登录时，需要在面板里改用 API Key，或先在终端完成对应 CLI 的登录。
 10. 自动目录是启发式识别：没有样式、没有编号的标题可能漏掉，且最多扫描前 80 页；可以点「重新识别」重试，或在有 PDF 书签的文件上使用。
-11. 回答里的页码由模型按给定材料标注，再由本机校验并补全引用片段；极少数压缩或特殊排版的 PDF 可能定位不到原文，此时会跳到对应页而不是高亮具体行。
+11. 回答里的页码由模型按给定材料标注，再由 ReadPI 校验并补全引用片段；极少数压缩或特殊排版的 PDF 可能定位不到原文，此时会跳到对应页而不是高亮具体行。
 12. 免安装包目前**未做代码签名**，Windows 11 智能应用控制（SAC）开启时会被拦截；处理办法见 [解压与「智能应用控制」](#解压与智能应用控制) 和 [docs/SMART-APP-CONTROL.md](docs/SMART-APP-CONTROL.md)。
-13. Zotero 插件面向 Zotero 7+，只做「Zotero → ReadPI」的单向只读同步；不会把笔记或批注写回 Zotero。
+13. Zotero 文库快照只读。译文回传需要原文献关联，批注同步仅适用于已回传的译文附件。
 
 ## 开发
 
@@ -489,6 +426,10 @@ core/
   toc.py                目录：PDF 书签读取与启发式标题识别
   fonts.py              本机 / 导入字体注册与字体文件服务
   pdfexport.py          把批注写成标准 PDF 注释，并从 PDF 读回
+  batches.py            串行批量任务队列
+  billing.py            工作区翻译账单
+  zotero_pairing.py     远程配对与一次性登录票据
+  zotero_marks.py       译文批注同步
   zotero.py             Zotero 插件接口、附件接入与位置映射
   zotero_library.py     Zotero 文库只读快照
   presets.py            预设术语库的安装与去重
