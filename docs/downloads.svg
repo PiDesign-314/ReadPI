@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 388" width="860" height="388" role="img">
+<title>ReadPI · 全部版本累计下载 66 次</title>
+<style>text{font-family:system-ui,sans-serif;fill:#1f2937;font-variant-numeric:tabular-nums}.muted{fill:#576679}.line{stroke:#d8dee4}.track{fill:#eff3f7}@media(prefers-color-scheme:dark){text{fill:#f0f6fc}.muted{fill:#aebdce}.line{stroke:#30363d}.track{fill:#212830}}</style>
+<text x="8" y="43" font-size="18" font-weight="600">累计下载</text>
+<text x="96" y="45" font-size="32" font-weight="700">66</text>
+<circle cx="252" cy="36" r="7" fill="#2563eb"/>
+<text x="266" y="42" font-size="16" font-weight="600">Windows  37</text>
+<circle cx="452" cy="36" r="7" fill="#0d9488"/>
+<text x="466" y="42" font-size="16" font-weight="600">Zotero  14</text>
+<circle cx="652" cy="36" r="7" fill="#728298"/>
+<text x="666" y="42" font-size="16" font-weight="600">SHA-256  15</text>
+<path class="line" d="M8 72H852"/>
+<text x="8" y="116" font-size="17" font-weight="600">v1.11.0</text>
+<text x="134" y="116" font-size="16" font-weight="500" class="muted">2026-12-26</text>
+<rect class="track" x="268" y="99" width="500" height="22" rx="4"/>
+<rect x="268.00" y="99" width="178.57" height="22" fill="#2563eb"><title>v1.11.0 · Windows 10</title></rect>
+<text x="357.29" y="115" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">10</text>
+<rect x="446.57" y="99" width="250.00" height="22" fill="#0d9488"><title>v1.11.0 · Zotero 14</title></rect>
+<text x="571.57" y="115" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">14</text>
+<rect x="696.57" y="99" width="71.43" height="22" fill="#728298"><title>v1.11.0 · SHA-256 4</title></rect>
+<text x="732.29" y="115" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">4</text>
+<text x="850" y="116" font-size="18" font-weight="700" text-anchor="end">28</text>
+<text x="8" y="164" font-size="17" font-weight="600">v1.9.4</text>
+<text x="134" y="164" font-size="16" font-weight="500" class="muted">2026-12-17</text>
+<rect class="track" x="268" y="147" width="500" height="22" rx="4"/>
+<rect x="268.00" y="147" width="53.57" height="22" fill="#2563eb"><title>v1.9.4 · Windows 3</title></rect>
+<text x="294.79" y="163" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">3</text>
+<rect x="321.57" y="147" width="35.71" height="22" fill="#728298"><title>v1.9.4 · SHA-256 2</title></rect>
+<text x="339.43" y="163" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">2</text>
+<text x="850" y="164" font-size="18" font-weight="700" text-anchor="end">5</text>
+<text x="8" y="212" font-size="17" font-weight="600">v1.9.1</text>
+<text x="134" y="212" font-size="16" font-weight="500" class="muted">2026-11-26</text>
+<rect class="track" x="268" y="195" width="500" height="22" rx="4"/>
+<rect x="268.00" y="195" width="107.14" height="22" fill="#2563eb"><title>v1.9.1 · Windows 6</title></rect>
+<text x="321.57" y="211" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">6</text>
+<rect x="375.14" y="195" width="35.71" height="22" fill="#728298"><title>v1.9.1 · SHA-256 2</title></rect>
+<text x="393.0" y="211" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">2</text>
+<text x="850" y="212" font-size="18" font-weight="700" text-anchor="end">8</text>
+<text x="8" y="260" font-size="17" font-weight="600">v1.8.1</text>
+<text x="134" y="260" font-size="16" font-weight="500" class="muted">2026-11-10</text>
+<rect class="track" x="268" y="243" width="500" height="22" rx="4"/>
+<rect x="268.00" y="243" width="142.86" height="22" fill="#2563eb"><title>v1.8.1 · Windows 8</title></rect>
+<text x="339.43" y="259" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">8</text>
+<rect x="410.86" y="243" width="35.71" height="22" fill="#728298"><title>v1.8.1 · SHA-256 2</title></rect>
+<text x="428.71" y="259" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">2</text>
+<text x="850" y="260" font-size="18" font-weight="700" text-anchor="end">10</text>
+<text x="8" y="308" font-size="17" font-weight="600">v1.7.0</text>
+<text x="134" y="308" font-size="16" font-weight="500" class="muted">2026-11-09</text>
+<rect class="track" x="268" y="291" width="500" height="22" rx="4"/>
+<rect x="268.00" y="291" width="125.00" height="22" fill="#2563eb"><title>v1.7.0 · Windows 7</title></rect>
+<text x="330.5" y="307" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">7</text>
+<rect x="393.00" y="291" width="53.57" height="22" fill="#728298"><title>v1.7.0 · SHA-256 3</title></rect>
+<text x="419.79" y="307" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">3</text>
+<text x="850" y="308" font-size="18" font-weight="700" text-anchor="end">10</text>
+<text x="8" y="356" font-size="17" font-weight="600">v1.4.0</text>
+<text x="134" y="356" font-size="16" font-weight="500" class="muted">2026-11-05</text>
+<rect class="track" x="268" y="339" width="500" height="22" rx="4"/>
+<rect x="268.00" y="339" width="53.57" height="22" fill="#2563eb"><title>v1.4.0 · Windows 3</title></rect>
+<text x="294.79" y="355" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">3</text>
+<rect x="321.57" y="339" width="35.71" height="22" fill="#728298"><title>v1.4.0 · SHA-256 2</title></rect>
+<text x="339.43" y="355" font-size="14" font-weight="700" text-anchor="middle" style="fill:white">2</text>
+<text x="850" y="356" font-size="18" font-weight="700" text-anchor="end">5</text>
+</svg>

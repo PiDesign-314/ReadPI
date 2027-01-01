@@ -21,7 +21,7 @@
 
 ReadPI 把 PDF 翻译、双语阅读和文献管理放在同一个工作区。你可以拖入 PDF，也可以从 Zotero 当前页继续读。[BabelDOC](https://github.com/funstory-ai/BabelDOC) 负责分析版面、重排译文，尽量保留公式和图表。阅读时可以选中文字向 AI 提问，点击回答中的页码回到原文，再把引用和想法整理成笔记。
 
-**当前源码 v1.11.0** · [从源码运行](#从源码运行) · [Zotero 插件 1.4.0](https://github.com/PiDesign-314/ReadPI/raw/refs/heads/main/dist/babeldoc-zotero-1.4.0.xpi) · [更新日志](CHANGELOG.md)
+**当前源码 v1.11.0** · [从源码运行](#从源码运行) · [Zotero 插件 1.4.0](https://github.com/PiDesign-314/ReadPI/releases/download/v1.11.0/babeldoc-zotero-1.4.0.xpi) · [更新日志](CHANGELOG.md)
 
 ### 选择使用方式
 
@@ -235,7 +235,7 @@ python app.py
 
 ### Zotero 集成
 
-1. 从 ReadPI 首页的 Zotero 卡片下载插件，或下载 [babeldoc-zotero-1.4.0.xpi](https://github.com/PiDesign-314/ReadPI/raw/refs/heads/main/dist/babeldoc-zotero-1.4.0.xpi)。在 Zotero 7–10 打开「工具 → 插件 → 齿轮 → 从文件安装」。
+1. 从 ReadPI 首页的 Zotero 卡片下载插件，或下载 [babeldoc-zotero-1.4.0.xpi](https://github.com/PiDesign-314/ReadPI/releases/download/v1.11.0/babeldoc-zotero-1.4.0.xpi)。在 Zotero 7–10 打开「工具 → 插件 → 齿轮 → 从文件安装」。
 2. **使用本机服务**时，保留空白的服务器地址和连接码。**连接公网共享版**时，在网页点击「连接当前工作区」，将完整 HTTPS 地址（含子路径）和生成的连接码填入「Zotero → 设置 → ReadPI」，点击「检测」。连接码可访问你的工作区，请勿分享，可在 ReadPI 设置中断开。
 3. 在 Zotero 选中有 PDF 附件的文献，点击顶部 ReadPI 图标选择「阅读」或「翻译」。远程文库中标有「待在 Zotero 打开」的条目需要先在 Zotero 打开一次，插件才会上传该 PDF。
 
@@ -526,15 +526,11 @@ python tests/selection_paint_ui.py
 - 术语预设参考了公开的机器学习与 HCI 术语资料，详见 `presets/`
 - 文档演示截图使用公开论文 *Attention Is All You Need*（arXiv:1706.03762），版权归原作者所有
 
-## Star History
+## 下载量
 
-<a href="https://star-history.com/#PiDesign-314/ReadPI&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=PiDesign-314/ReadPI&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=PiDesign-314/ReadPI&type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=PiDesign-314/ReadPI&type=Date" />
-  </picture>
-</a>
+[![ReadPI 各版本下载量，按 Windows 免安装包、Zotero 插件和 SHA-256 校验文件分组](docs/downloads.svg)](https://github.com/PiDesign-314/ReadPI/releases)
+
+累计值包含所有公开版本的 Release 附件下载次数。横条按发布日期排列，最多显示最近 10 个版本，最右侧为该版本合计。图表每天更新，校验文件单独计数，重复下载也会计入。
 
 ---
 
